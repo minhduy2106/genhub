@@ -68,7 +68,6 @@ services:
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
-      OCR_SERVER_URL: ${OCR_SERVER_URL:-}
       ENABLE_DEMO_SEED: ${ENABLE_DEMO_SEED:-false}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -102,6 +101,7 @@ services:
       - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-3000}:3000"
     environment:
       TRUSTED_PROXY_IP: ${TRUSTED_PROXY_IP:-}
+      FRONTEND_BIND_ADDR: ${FRONTEND_BIND_ADDR:-127.0.0.1}
     depends_on:
       backend:
         condition: service_healthy

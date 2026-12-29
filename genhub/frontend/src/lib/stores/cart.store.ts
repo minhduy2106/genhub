@@ -63,10 +63,12 @@ function emptyCart() {
 export const useCartStore = create<CartState>((set, get) => {
   // Mọi thay đổi nội dung giỏ đi qua đây. Đang chờ kết quả thì không cho đổi: gửi lại
   // cùng mã sẽ trả về đơn cũ, còn món thêm sau đó sẽ không được tính tiền.
-  const edit = (change: (state: CartState) => Partial<CartState>) =>
+  const edit = (change: (state: CartState) => Partial<CartState>) => {
+    syncCart();
     set((state) =>
       state.unconfirmed ? state : { ...change(state), requestId: newRequestId() },
     );
+  };
 
   return {
     ...emptyCart(),
@@ -118,36 +120,57 @@ export const useCartStore = create<CartState>((set, get) => {
   };
 });
 
-// Giỏ được lưu riêng cho từng người dùng để tải lại trang hay treo máy không mất
+// Giỏ được lưu riêng cho từng người dùng và cửa hàng để tải lại trang hay treo máy không mất.
+// Các tab dùng chung một giỏ và bản đã lưu là bản đúng. Tab nào giữ bản cũ rồi ghi đè lên sẽ làm mất
+// mã của lần thanh toán đang chờ kết quả ở tab kia, và một lần bán thành hai đơn.
 let storageKey: string | null = null;
+let lastSaved: string | null | undefined;
 
 useCartStore.subscribe((state) => {
-  if (storageKey) localStorage.setItem(storageKey, JSON.stringify(state));
+  if (!storageKey) return;
+  lastSaved = JSON.stringify(state);
+  localStorage.setItem(storageKey, lastSaved);
 });
+
+/** Lấy giỏ mà tab khác vừa lưu */
+export function syncCart() {
+  if (!storageKey) return;
+  const stored = localStorage.getItem(storageKey);
+  if (stored === lastSaved) return;
+
+  let saved: Partial<CartState> | null = null;
+  try {
+    saved = JSON.parse(stored ?? 'null');
+  } catch {
+    // Dữ liệu hỏng: bắt đầu giỏ mới
+  }
+  useCartStore.setState({ ...emptyCart(), ...saved });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', syncCart);
+  // Điện thoại cho tab nền ngủ, tab đó có thể lỡ sự kiện trên
+  window.addEventListener('pageshow', syncCart);
+  document.addEventListener('visibilitychange', syncCart);
+}
 
 export function openCart(userId: string, storeId: string, migrateLegacy = false) {
   const key = `cart:${userId}:${storeId}`;
   if (key === storageKey) return;
 
-  storageKey = null;
-  let saved: Partial<CartState> | null = null;
-  try {
-    const stored = localStorage.getItem(key);
-    const legacyKey = `cart:${userId}`;
-    const legacy = migrateLegacy ? localStorage.getItem(legacyKey) : null;
-    saved = JSON.parse(stored ?? legacy ?? 'null');
-    if (legacy) {
-      if (!stored) localStorage.setItem(key, legacy);
-      localStorage.removeItem(legacyKey);
-    }
-  } catch {
-    // Dữ liệu hỏng: bắt đầu giỏ mới
+  const legacyKey = `cart:${userId}`;
+  const legacy = migrateLegacy ? localStorage.getItem(legacyKey) : null;
+  if (legacy) {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, legacy);
+    localStorage.removeItem(legacyKey);
   }
-  useCartStore.setState({ ...emptyCart(), ...saved });
   storageKey = key;
+  lastSaved = undefined;
+  syncCart();
 }
 
 export function closeCart() {
+  syncCart();
   // Lần thanh toán chưa rõ kết quả phải còn đó khi chính người này đăng nhập lại
   if (storageKey && !useCartStore.getState().unconfirmed) localStorage.removeItem(storageKey);
   storageKey = null;

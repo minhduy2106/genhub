@@ -1,4 +1,4 @@
-import { selectedBranchId } from '@/lib/branches';
+import { selectedBranchId, shownUserId } from '@/lib/branches';
 
 export const API_URL = '/api/v1';
 
@@ -116,10 +116,37 @@ function refreshAccessToken(failedToken: string | null) {
   return pendingRefresh;
 }
 
+function tokenUserId(token: string): string | undefined {
+  try {
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+let leaving = false;
+
+// Các tab dùng chung token. Tab khác vừa đăng nhập người khác thì không được gửi gì từ màn hình của
+// người cũ. Mã 403: lần gửi này chưa tới máy chủ, còn đơn đang chờ kết quả thì vẫn giữ khóa.
+function refuseOtherUser(token: string | null) {
+  const shownId = shownUserId();
+  const userId = token && tokenUserId(token);
+  if (!shownId || !userId || userId === shownId) return;
+
+  const message = 'Tài khoản khác vừa đăng nhập trên máy này. Trang sẽ mở lại bằng tài khoản đó.';
+  if (!leaving) {
+    leaving = true;
+    window.alert(message);
+    window.location.replace('/dashboard');
+  }
+  throw new ApiError(message, 403);
+}
+
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const branchId = selectedBranchId();
-  const send = (token: string | null) =>
-    request(path, {
+  const send = (token: string | null) => {
+    refuseOtherUser(token);
+    return request(path, {
       ...options,
       headers: {
         ...(hasJsonBody(options) ? { 'Content-Type': 'application/json' } : {}),
@@ -128,6 +155,7 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
         ...options?.headers,
       },
     });
+  };
 
   const token = getStoredToken();
   let { res, json } = await send(token);

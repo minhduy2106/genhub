@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, Plus, Minus, Trash2, ShoppingCart, X, User, Loader2, UserPlus, Phone } from 'lucide-react';
-import { useCartStore, type PaymentEntry } from '@/lib/stores/cart.store';
+import { syncCart, useCartStore, type PaymentEntry } from '@/lib/stores/cart.store';
 import { useAuthStore } from '@/lib/stores/auth.store';
 import { formatCurrency } from '@/lib/utils/format';
 import { ApiError, apiFetch } from '@/lib/api';
@@ -384,20 +384,6 @@ export default function PosPage() {
     return () => document.removeEventListener('pointerdown', handlePress);
   }, [showCustomerDropdown, showQuickCreate, closeCustomerDropdown]);
 
-  /* ---------- Scanner types like a keyboard: send its keys to the search box ---------- */
-  const dialogOpen = showPaymentModal || !!receiptData || !!variantPickerProduct;
-  useEffect(() => {
-    if (dialogOpen) return;
-    function handleKey(e: KeyboardEvent) {
-      if (e.key.length !== 1 || e.key === ' ' || e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
-      searchRef.current?.focus();
-      searchRef.current?.select();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [dialogOpen]);
-
   /* ---------- Update cart lines to the current price and stock ---------- */
   const refreshCart = useCallback(async () => {
     const ids = [...new Set(useCartStore.getState().items.map((item) => item.productId))];
@@ -497,12 +483,7 @@ export default function PosPage() {
   };
 
   /* ---------- Scan: Enter adds the exact barcode / SKU ---------- */
-  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const code = e.currentTarget.value.trim();
-    if (e.key !== 'Enter' || !code) return;
-
-    // Bôi đen để lần quét kế tiếp ghi đè, không phải chờ máy chủ trả lời lần này
-    e.currentTarget.select();
+  const submitCode = async (code: string) => {
     const edits = searchEdits.current;
     try {
       const { data } = await fetchProducts(code);
@@ -510,15 +491,26 @@ export default function PosPage() {
       const match = findByCode(data, code);
       if (!match) {
         if (untouched) setQuery(code);
-        if (data.length === 0 || !untouched) toast.error(`Không có sản phẩm nào mang mã "${code}"`);
+        if (data.length === 0 || !untouched || !searchRef.current?.offsetParent) {
+          toast.error(`Không có sản phẩm nào mang mã "${code}"`);
+        }
         return;
       }
 
-      if (match.variant) addToCart(match.product, match.variant);
-      else handleSelectProduct(match.product);
+      if (match.variant) {
+        addToCart(match.product, match.variant);
+      } else if (variantPickerProduct && getActiveVariants(match.product).length > 0) {
+        // Mở cửa sổ mới sẽ làm mất món đang chờ chọn phân loại
+        toast.error(`Chưa thêm "${match.product.name}"`, {
+          description: `Chọn phân loại cho "${variantPickerProduct.name}" trước rồi quét lại.`,
+        });
+      } else {
+        handleSelectProduct(match.product);
+      }
       if (untouched) {
         setSearch('');
-        searchRef.current?.focus();
+        // Đang nhập khách hàng dở thì để nguyên con trỏ ở đó
+        if (document.activeElement !== customerInputRef.current) searchRef.current?.focus();
       }
     } catch (err) {
       toast.error(`Chưa thêm được mã "${code}", vui lòng quét lại`, {
@@ -526,6 +518,70 @@ export default function PosPage() {
       });
     }
   };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const code = e.currentTarget.value.trim();
+    if (e.key !== 'Enter' || !code) return;
+
+    // Bôi đen để lần quét kế tiếp ghi đè, không phải chờ máy chủ trả lời lần này
+    e.currentTarget.select();
+    void submitCode(code);
+  };
+
+  /* ---------- Scanner types like a keyboard, whatever is on screen ---------- */
+  const scanned = useRef({ text: '', at: 0 });
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement;
+      const inCustomerBox = target === customerInputRef.current;
+      if (!inCustomerBox && target.closest('input, textarea, select')) return;
+
+      const isCharacter = e.key.length === 1 && e.key !== ' ';
+      const dialogOpen = showPaymentModal || !!receiptData || !!variantPickerProduct;
+      if (!inCustomerBox && !dialogOpen && searchRef.current?.offsetParent) {
+        if (isCharacter) {
+          searchRef.current.focus();
+          searchRef.current.select();
+        }
+        return;
+      }
+
+      // Ô tìm kiếm đang bị che hoặc con trỏ nằm ở ô khách hàng: tự gom mã. Mã phải liền một mạch,
+      // nên chữ gõ tay trước đó nửa giây không bị tính vào.
+      const scan = scanned.current;
+      if (e.timeStamp - scan.at > 500) scan.text = '';
+      if (isCharacter) {
+        scan.text += e.key;
+        scan.at = e.timeStamp;
+        return;
+      }
+      if (e.key !== 'Enter' || !scan.text) return;
+
+      const code = scan.text;
+      if (inCustomerBox) {
+        // Số điện thoại (10 số, đầu 0 hoặc 84) là đang tìm khách, không phải mã vạch
+        if (!/^\d{8,}$/.test(code) || /^(0|84)\d{9}$/.test(code)) return;
+        setCustomerSearch((text) => text.replace(code, ''));
+      }
+      scan.text = '';
+      // Không cho phím Enter của máy quét bấm vào nút đang được chọn
+      e.preventDefault();
+
+      if (showPaymentModal) {
+        toast.error(`Chưa thêm mã "${code}": đang thanh toán`, {
+          description: 'Đóng cửa sổ thanh toán rồi quét lại.',
+        });
+        return;
+      }
+      setReceiptData(null);
+      searchEdits.current++;
+      setSearch(code);
+      void submitCode(code);
+    }
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  });
 
   const handleCartQuantityChange = (
     productId: string,
@@ -570,6 +626,13 @@ export default function PosPage() {
   };
 
   const handleConfirmPayment = async (payments: PaymentEntry[]) => {
+    syncCart();
+    if (useCartStore.getState().requestId !== cart.requestId) {
+      setShowPaymentModal(false);
+      toast.error('Giỏ hàng vừa đổi ở tab khác. Vui lòng kiểm tra lại rồi thanh toán.');
+      return;
+    }
+
     const isRetry = locked;
     const subtotal = cart.subtotal();
     const total = cart.total();
@@ -619,7 +682,9 @@ export default function PosPage() {
       return;
     }
 
-    cart.clear();
+    // Tab khác có thể đã gửi lại xong đơn này và đang bán cho khách kế tiếp
+    syncCart();
+    if (useCartStore.getState().requestId === cart.requestId) cart.clear();
     setPaymentLoading(false);
     setShowPaymentModal(false);
     setShowCart(false);

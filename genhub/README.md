@@ -91,13 +91,7 @@ docker compose ps                  # postgres, redis, backend phải là healthy
 docker compose logs backend        # không được có dòng ERROR hay WARNING ở đầu
 ```
 
-Nếu dùng Tailscale Serve hoặc Nginx trên cùng máy, đặt `TRUSTED_PROXY_IP` thành IP của proxy mà container frontend nhìn thấy. Trên Docker Engine Linux với mạng bridge mặc định, lấy IP gateway bằng lệnh sau:
-
-```bash
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q frontend)"
-```
-
-Điền IP vào `.env` rồi chạy `docker compose up -d frontend`. Chỉ dùng IP gateway khi cổng frontend chỉ mở cho proxy trên máy chủ. Nếu đổi mạng Docker, kiểm tra lại IP. Khi để trống, frontend dùng IP kết nối trực tiếp và bỏ qua `X-Forwarded-For`. Các máy qua cùng một proxy lúc đó dùng chung hạn mức đăng nhập.
+Để trống `TRUSTED_PROXY_IP` khi Tailscale Serve hoặc Nginx chạy trên cùng máy: với `FRONTEND_BIND_ADDR=127.0.0.1`, frontend tự nhận ra proxy và tính hạn mức đăng nhập riêng cho từng thiết bị. Chỉ điền IP khi proxy nằm ở máy khác. Điền sai thì mọi máy của tất cả cửa hàng dùng chung một hạn mức: một nơi gõ sai mật khẩu 10 lần thì các nơi khác không đăng nhập được trong một phút.
 
 ### 5. Tạo tài khoản chủ cửa hàng, rồi khóa đăng ký
 

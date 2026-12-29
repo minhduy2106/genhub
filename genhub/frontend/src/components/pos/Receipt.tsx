@@ -189,6 +189,8 @@ export default function Receipt({ data, onClose }: ReceiptProps) {
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
       } finally {
+        // Trả bàn phím lại cho trang, không thì mã quét ngay sau khi in sẽ rơi vào khung in
+        iframe.blur();
         setTimeout(() => iframe.remove(), 2000);
       }
     };

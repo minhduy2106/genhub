@@ -6,8 +6,6 @@ import {
   Search,
   Loader2,
   X,
-  ScanText,
-  Camera,
   Trash2,
   Tags,
   Pencil,
@@ -110,27 +108,6 @@ const defaultForm: ProductFormData = {
   initialQuantity: '0',
   status: 'active',
 };
-
-/* ---------- OCR scan ---------- */
-interface OcrCandidate {
-  name: string;
-  price: number | null;
-}
-
-interface OcrScanResult {
-  rawText: string;
-  lines: string[];
-  candidates: OcrCandidate[];
-}
-
-async function ocrScanImage(file: File): Promise<OcrScanResult> {
-  const formData = new FormData();
-  formData.append('image', file);
-  return apiFetch<OcrScanResult>('/products/ocr-scan', {
-    method: 'POST',
-    body: formData,
-  });
-}
 
 /* ---------- Helpers ---------- */
 function getStock(product: Product): number {
@@ -310,33 +287,9 @@ function AddProductModal({ categories, onClose, onSuccess }: AddProductModalProp
   const [submitting, setSubmitting] = useState(false);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
   const [hasVariants, setHasVariants] = useState(false);
   const [variantRows, setVariantRows] = useState<VariantFormRow[]>([{ ...emptyVariantRow }]);
   const [variantError, setVariantError] = useState<string | null>(null);
-
-  const handleOcrScan = async () => {
-    if (!selectedImage) return;
-    setScanning(true);
-    try {
-      const result = await ocrScanImage(selectedImage);
-      const best = result.candidates.find((c) => c.name) ?? result.candidates[0];
-      if (!best) {
-        toast.error('Không nhận diện được chữ trong ảnh. Thử chụp gần và rõ hơn.');
-        return;
-      }
-      setForm((prev) => ({
-        ...prev,
-        name: best.name || prev.name,
-        price: best.price !== null ? String(best.price) : prev.price,
-      }));
-      toast.success('Đã điền thông tin từ ảnh — kiểm tra lại trước khi lưu');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Quét ảnh thất bại');
-    } finally {
-      setScanning(false);
-    }
-  };
 
   useEffect(() => {
     return () => {
@@ -644,21 +597,6 @@ function AddProductModal({ categories, onClose, onSuccess }: AddProductModalProp
                 className="hidden"
               />
             </label>
-            {selectedImage && (
-              <button
-                type="button"
-                onClick={handleOcrScan}
-                disabled={scanning}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-[#FF6B35] py-2 text-sm font-medium text-[#FF6B35] hover:bg-orange-50 disabled:opacity-60 transition-colors"
-              >
-                {scanning ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ScanText className="h-4 w-4" />
-                )}
-                {scanning ? 'Đang quét ảnh...' : 'Quét tên + giá từ ảnh (OCR)'}
-              </button>
-            )}
           </div>
 
           {/* Status */}
@@ -694,269 +632,6 @@ function AddProductModal({ categories, onClose, onSuccess }: AddProductModalProp
             </button>
           </div>
         </form>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- OCR Bulk Import Modal ---------- */
-interface OcrImportRow {
-  selected: boolean;
-  name: string;
-  price: string;
-  initialQuantity: string;
-  error?: string;
-}
-
-function checkImportRow(row: OcrImportRow): string | undefined {
-  if (!row.name.trim()) return 'Chưa có tên sản phẩm';
-  if (!parseWholeNumber(row.price)) return PRICE_ERROR;
-  if (row.initialQuantity.trim() && parseWholeNumber(row.initialQuantity) === null) {
-    return QUANTITY_ERROR;
-  }
-  return undefined;
-}
-
-interface OcrImportModalProps {
-  onClose: () => void;
-  onSuccess: () => void;
-}
-
-function OcrImportModal({ onClose, onSuccess }: OcrImportModalProps) {
-  const [selectedImage, setSelectedImage] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [scanned, setScanned] = useState(false);
-  const [rows, setRows] = useState<OcrImportRow[]>([]);
-  const [importing, setImporting] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
-
-  const handleImageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0] ?? null;
-    setSelectedImage(file);
-    setScanned(false);
-    setRows([]);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(file ? URL.createObjectURL(file) : null);
-  };
-
-  const handleScan = async () => {
-    if (!selectedImage) return;
-    setScanning(true);
-    try {
-      const result = await ocrScanImage(selectedImage);
-      const found = result.candidates.filter((c) => c.name);
-      setRows(
-        found.map((c) => ({
-          selected: true,
-          name: c.name,
-          price: c.price !== null ? String(c.price) : '',
-          initialQuantity: '0',
-        })),
-      );
-      setScanned(true);
-      if (found.length === 0) {
-        toast.error('Không nhận diện được sản phẩm nào. Thử chụp gần và rõ hơn.');
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Quét ảnh thất bại');
-    } finally {
-      setScanning(false);
-    }
-  };
-
-  const setRow = (index: number, patch: Partial<OcrImportRow>) => {
-    setRows((prev) =>
-      prev.map((row, i) => (i === index ? { ...row, error: undefined, ...patch } : row)),
-    );
-  };
-
-  const selectedRows = rows.filter((r) => r.selected);
-
-  const handleImport = async () => {
-    setImporting(true);
-    let ok = 0;
-    let failed = 0;
-    const remaining: OcrImportRow[] = [];
-    for (const row of rows) {
-      if (!row.selected) {
-        remaining.push(row);
-        continue;
-      }
-      let error = checkImportRow(row);
-      if (!error) {
-        try {
-          await apiFetch('/products', {
-            method: 'POST',
-            body: JSON.stringify({
-              name: row.name.trim(),
-              price: parseWholeNumber(row.price),
-              unit: 'cái',
-              status: 'active',
-              initialQuantity: parseWholeNumber(row.initialQuantity) ?? 0,
-            }),
-          });
-          ok++;
-          continue;
-        } catch (err) {
-          error = errorMessage(err, 'Không thể thêm sản phẩm');
-        }
-      }
-      failed++;
-      remaining.push({ ...row, error });
-    }
-    setRows(remaining);
-    setImporting(false);
-    if (ok > 0) onSuccess();
-    if (failed > 0) {
-      toast.error(
-        `Đã import ${ok} sản phẩm, ${failed} dòng lỗi. Sửa các dòng báo đỏ rồi bấm Import lại.`,
-      );
-      return;
-    }
-    toast.success(`Đã import ${ok} sản phẩm`);
-    onClose();
-  };
-
-  return (
-    <div
-      className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
-      onClick={importing ? undefined : onClose}
-    >
-      <div
-        className="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between p-5 border-b">
-          <h2 className="text-lg font-bold">Import sản phẩm từ ảnh (OCR)</h2>
-          <button
-            onClick={onClose}
-            disabled={importing}
-            className="p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
-          >
-            <X className="h-5 w-5 text-gray-500" />
-          </button>
-        </div>
-
-        <fieldset disabled={importing} className="min-w-0 p-5 space-y-4">
-          {/* Image picker + scan */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-            <label className="flex flex-1 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-5 text-center hover:border-[#FF6B35] hover:bg-orange-50 transition-colors">
-              {previewUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={previewUrl} alt="Ảnh cần quét" className="mb-2 max-h-40 rounded-xl object-contain" />
-              ) : (
-                <Camera className="mb-2 h-10 w-10 text-gray-300" />
-              )}
-              <span className="text-sm font-medium text-gray-700">
-                {selectedImage ? 'Chọn ảnh khác' : 'Chụp / chọn ảnh hóa đơn, danh sách sản phẩm'}
-              </span>
-              <input type="file" accept="image/*" onChange={handleImageChange} className="hidden" />
-            </label>
-            {selectedImage && (
-              <button
-                type="button"
-                onClick={handleScan}
-                disabled={scanning}
-                className="flex items-center justify-center gap-2 rounded-xl bg-[#FF6B35] px-5 py-3 text-sm font-medium text-white hover:from-[#F0561D] hover:to-[#FF813A] disabled:opacity-60 transition-colors"
-              >
-                {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanText className="h-4 w-4" />}
-                {scanning ? 'Đang quét...' : 'Quét ảnh'}
-              </button>
-            )}
-          </div>
-
-          {/* Result rows */}
-          {scanned && rows.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs text-gray-500">
-                    <th className="py-2 pr-2">
-                      <input
-                        type="checkbox"
-                        checked={rows.every((r) => r.selected)}
-                        onChange={(e) =>
-                          setRows((prev) => prev.map((r) => ({ ...r, selected: e.target.checked })))
-                        }
-                        className="accent-[#FF6B35]"
-                      />
-                    </th>
-                    <th className="py-2 pr-2">Tên sản phẩm</th>
-                    <th className="py-2 pr-2 w-32">Giá bán (đ)</th>
-                    <th className="py-2 w-24">SL nhập kho</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row, i) => (
-                    <tr key={i} className="border-b last:border-0">
-                      <td className="py-2 pr-2">
-                        <input
-                          type="checkbox"
-                          checked={row.selected}
-                          onChange={(e) => setRow(i, { selected: e.target.checked })}
-                          className="accent-[#FF6B35]"
-                        />
-                      </td>
-                      <td className="py-2 pr-2">
-                        <input
-                          type="text"
-                          value={row.name}
-                          onChange={(e) => setRow(i, { name: e.target.value })}
-                          className="w-full rounded-lg border px-2 py-1.5"
-                        />
-                        {row.error && <p className="mt-1 text-xs text-red-500">{row.error}</p>}
-                      </td>
-                      <td className="py-2 pr-2">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={row.price}
-                          onChange={(e) => setRow(i, { price: e.target.value })}
-                          className="w-full rounded-lg border px-2 py-1.5"
-                        />
-                      </td>
-                      <td className="py-2">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={row.initialQuantity}
-                          onChange={(e) => setRow(i, { initialQuantity: e.target.value })}
-                          className="w-full rounded-lg border px-2 py-1.5"
-                        />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </fieldset>
-
-        <div className="p-4 border-t flex gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={importing}
-            className="flex-1 py-2.5 border border-gray-300 text-gray-700 rounded-xl font-medium hover:bg-gray-50 transition-colors text-sm"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            onClick={handleImport}
-            disabled={importing || selectedRows.length === 0}
-            className="flex-1 py-2.5 bg-gradient-to-r from-[#FF6B35] to-[#FF9046] text-white shadow-md shadow-orange-500/25 rounded-xl font-medium hover:from-[#F0561D] hover:to-[#FF813A] disabled:opacity-60 disabled:cursor-not-allowed transition-colors text-sm flex items-center justify-center gap-2"
-          >
-            {importing && <Loader2 className="h-4 w-4 animate-spin" />}
-            {importing ? 'Đang import...' : `Import ${selectedRows.length} sản phẩm`}
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -1687,7 +1362,6 @@ export default function ProductsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [showOcrModal, setShowOcrModal] = useState(false);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const canCreateProducts = hasPermission(user, 'products:create');
   const canUpdateProducts = hasPermission(user, 'products:update');
@@ -1768,13 +1442,6 @@ export default function ProductsPage() {
         </div>
         {canCreateProducts ? (
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowOcrModal(true)}
-              className="flex items-center gap-2 border border-[#FF6B35] text-[#FF6B35] px-4 py-2 rounded-lg hover:bg-orange-50 transition-colors font-medium"
-            >
-              <ScanText className="h-4 w-4" />
-              <span className="hidden sm:inline">Quét từ ảnh</span>
-            </button>
             <button
               onClick={() => setShowAddModal(true)}
               className="flex items-center gap-2 bg-gradient-to-r from-[#FF6B35] to-[#FF9046] text-white shadow-md shadow-orange-500/25 px-4 py-2 rounded-lg hover:from-[#F0561D] hover:to-[#FF813A] transition-colors font-medium"
@@ -1936,13 +1603,6 @@ export default function ProductsPage() {
         <AddProductModal
           categories={categoryOptions}
           onClose={() => setShowAddModal(false)}
-          onSuccess={fetchProducts}
-        />
-      )}
-
-      {showOcrModal && (
-        <OcrImportModal
-          onClose={() => setShowOcrModal(false)}
           onSuccess={fetchProducts}
         />
       )}

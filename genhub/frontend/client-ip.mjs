@@ -1,4 +1,5 @@
 import { channel } from 'node:diagnostics_channel';
+import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 
 function normalizeAddress(value) {
@@ -15,7 +16,21 @@ function normalizeAddress(value) {
   return address;
 }
 
-const trustedProxy = normalizeAddress(process.env.TRUSTED_PROXY_IP);
+// When the port is published on loopback only, whoever connects through the Docker gateway is a
+// process on the host: the HTTPS proxy. Read the gateway at start, because its address can change
+// after "docker compose down".
+function localProxyAddress() {
+  if (!/^(127\.|\[?::1\]?$|localhost$)/.test(process.env.FRONTEND_BIND_ADDR ?? '')) return null;
+
+  const defaultRoute = readFileSync('/proc/net/route', 'utf8')
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .find(([, destination]) => destination === '00000000');
+  // The kernel prints the address as little-endian hex: 010012AC is 172.18.0.1
+  return defaultRoute?.[2].match(/../g).reverse().map((byte) => parseInt(byte, 16)).join('.');
+}
+
+const trustedProxy = normalizeAddress(process.env.TRUSTED_PROXY_IP || localProxyAddress());
 if (process.env.TRUSTED_PROXY_IP && !trustedProxy) {
   throw new Error('TRUSTED_PROXY_IP must be a single proxy IP address');
 }

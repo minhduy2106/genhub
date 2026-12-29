@@ -39,7 +39,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   isRehydrating: false,
   rehydrateError: null,
   setAuth: (user, accessToken) => {
-    setBranchContext(user.store.id, user.store.id);
+    setBranchContext(user.id, user.store.id);
     openCart(user.id, user.store.id, true);
     set({ user, accessToken, isAuthenticated: true });
   },
@@ -70,7 +70,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         return apiFetch<AuthUser>('/auth/me');
       });
       const homeId = user.homeStoreId ?? user.store.id;
-      setBranchContext(homeId, user.store.id);
+      setBranchContext(user.id, user.store.id);
       openCart(user.id, user.store.id, user.store.id === homeId);
       set({
         user,
