@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   LayoutDashboard, ShoppingCart, Package, ClipboardList,
-  Warehouse, Users, BarChart3, Settings, ChevronLeft, Store,
+  Warehouse, Users, BarChart3, Settings, ChevronLeft, Store, GitBranch,
 } from 'lucide-react';
 import { useState } from 'react';
 import { type AuthUser, useAuthStore } from '@/lib/stores/auth.store';
@@ -11,10 +11,16 @@ import { hasPermission, isOwner } from '@/lib/permissions';
 
 const iconMap: Record<string, React.ElementType> = {
   LayoutDashboard, ShoppingCart, Package, ClipboardList,
-  Warehouse, Users, BarChart3, Settings,
+  Warehouse, Users, BarChart3, Settings, GitBranch,
 };
 
 const menuItems = [
+  {
+    label: 'Chi nhánh',
+    href: '/branches',
+    icon: 'GitBranch',
+    visible: (roleUser: AuthUser | null) => isOwner(roleUser),
+  },
   {
     label: 'Tổng quan',
     href: '/dashboard',

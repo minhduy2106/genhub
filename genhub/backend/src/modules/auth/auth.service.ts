@@ -19,6 +19,9 @@ import { CreateStaffDto } from './dto/create-staff.dto';
 import { UpdateStoreDto } from './dto/update-store.dto';
 import { createSlug } from '../../common/utils/slug.util';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { lockStore } from '../../common/utils/lock-store.util';
+import { CreateBranchDto } from './dto/create-branch.dto';
+import { listOwnerBranches } from './owner-branches';
 
 const SYSTEM_PERMISSION_DEFINITIONS = [
   {
@@ -307,7 +310,7 @@ export class AuthService {
     };
   }
 
-  async getMe(userId: string) {
+  async getMe(userId: string, activeStoreId?: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -324,12 +327,55 @@ export class AuthService {
       phone: user.phone,
       role: user.role.slug,
       permissions: user.role.permissions.map((rp) => rp.permission.slug),
-      store: {
-        id: user.store.id,
-        name: user.store.name,
-        plan: user.store.plan,
-      },
+      homeStoreId: user.storeId,
+      store: activeStoreId && activeStoreId !== user.storeId
+        ? await this.prisma.store.findUniqueOrThrow({
+            where: { id: activeStoreId, parentStoreId: user.storeId, isActive: true },
+            select: { id: true, name: true, plan: true },
+          })
+        : { id: user.store.id, name: user.store.name, plan: user.store.plan },
     };
+  }
+
+  async createBranch(user: JwtPayload, dto: CreateBranchDto) {
+    if (user.role !== 'owner' || !user.isOwner) {
+      throw new ForbiddenException('Chỉ chủ cửa hàng được tạo chi nhánh');
+    }
+    const homeStoreId = user.homeStoreId ?? user.storeId;
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Tên chi nhánh không được để trống');
+    return this.prisma.$transaction(async (tx) => {
+      await lockStore(tx, homeStoreId);
+      const home = await tx.store.findFirst({
+        where: { id: homeStoreId, parentStoreId: null, isActive: true },
+        select: { id: true },
+      });
+      if (!home) throw new ForbiddenException('Không có quyền quản lý chuỗi');
+      const duplicate = await tx.store.findFirst({
+        where: {
+          OR: [{ id: homeStoreId }, { parentStoreId: homeStoreId }],
+          name: { equals: name, mode: 'insensitive' },
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      if (duplicate) throw new ConflictException('Chi nhánh này đã tồn tại');
+      return tx.store.create({
+        data: {
+          name,
+          slug: `${createSlug(name).slice(0, 210) || 'chi-nhanh'}-${randomUUID()}`,
+          parentStoreId: homeStoreId,
+          address: dto.address?.trim() || undefined,
+          phone: dto.phone?.trim() || undefined,
+        },
+        select: { id: true, name: true, address: true, phone: true },
+      });
+    });
+  }
+
+  async listBranches(user: JwtPayload) {
+    this.ensureOwner(user);
+    return listOwnerBranches(this.prisma, user);
   }
 
   async sendRegisterVerificationCode(email: string) {

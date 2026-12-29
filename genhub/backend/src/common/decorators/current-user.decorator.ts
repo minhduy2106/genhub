@@ -3,10 +3,12 @@ import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 export interface JwtPayload {
   sub: string;
   storeId: string;
+  homeStoreId?: string;
   role: string;
   permissions: string[];
   email?: string;
   fullName: string;
+  isOwner?: boolean;
 }
 
 export const CurrentUser = createParamDecorator(

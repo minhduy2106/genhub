@@ -28,8 +28,11 @@ model Store {
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
+  parentStoreId  String?
 
   users              User[]
+  parentStore       Store?  @relation("StoreBranches", fields: [parentStoreId], references: [id], onDelete: Restrict)
+  branches          Store[] @relation("StoreBranches")
   categories         Category[]
   products           Product[]
   productVariants    ProductVariant[]

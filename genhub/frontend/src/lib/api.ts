@@ -1,3 +1,5 @@
+import { selectedBranchId } from '@/lib/branches';
+
 export const API_URL = '/api/v1';
 
 // Tham số expired báo cho proxy.ts biết phiên đã hết, để không đẩy người dùng ngược về trang trong
@@ -115,12 +117,14 @@ function refreshAccessToken(failedToken: string | null) {
 }
 
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const branchId = selectedBranchId();
   const send = (token: string | null) =>
     request(path, {
       ...options,
       headers: {
         ...(hasJsonBody(options) ? { 'Content-Type': 'application/json' } : {}),
         ...(token && { Authorization: `Bearer ${token}` }),
+        ...(token && branchId && { 'x-branch-id': branchId }),
         ...options?.headers,
       },
     });

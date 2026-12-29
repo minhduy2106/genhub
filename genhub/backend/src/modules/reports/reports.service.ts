@@ -1,7 +1,10 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SELLABLE_STOCK } from '../inventory/inventory.service';
+import { JwtPayload } from '../../common/decorators/current-user.decorator';
+import { listOwnerBranches } from '../auth/owner-branches';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -11,6 +14,17 @@ function parseReportDate(value: string) {
     return new Date(Date.UTC(year, month - 1, day) - VIETNAM_OFFSET_MS);
   }
   return new Date(value);
+}
+
+function vietnamDayStart(value: string) {
+  if (typeof value !== 'string' || !ISO_DATE_ONLY.test(value)) {
+    throw new BadRequestException('Ngày phải có định dạng YYYY-MM-DD và hợp lệ');
+  }
+  const midnight = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== value) {
+    throw new BadRequestException('Ngày phải có định dạng YYYY-MM-DD và hợp lệ');
+  }
+  return new Date(midnight.getTime() - VIETNAM_OFFSET_MS);
 }
 
 @Injectable()
@@ -207,5 +221,68 @@ export class ReportsService {
       },
       product: products.find((p) => p.id === item.productId),
     }));
+  }
+
+  async branches(user: JwtPayload, from?: string, to?: string) {
+    const branches = await listOwnerBranches(this.prisma, user);
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).format(new Date());
+    const fromDay = from ?? today;
+    const toDay = to ?? fromDay;
+    const start = vietnamDayStart(fromDay);
+    const end = new Date(vietnamDayStart(toDay).getTime() + DAY_MS);
+    if (end <= start || end.getTime() - start.getTime() > 366 * DAY_MS) {
+      throw new BadRequestException('Chọn khoảng từ 1 đến 366 ngày');
+    }
+
+    const storeId = { in: branches.map((branch) => branch.id) };
+    const [orders, stock, shifts] = await Promise.all([
+      this.prisma.order.groupBy({
+        by: ['storeId'],
+        where: {
+          storeId,
+          status: 'completed',
+          deletedAt: null,
+          createdAt: { gte: start, lt: end },
+        },
+        _count: { _all: true },
+        _sum: { totalAmount: true },
+      }),
+      this.prisma.inventory.groupBy({
+        by: ['storeId'],
+        where: {
+          ...SELLABLE_STOCK,
+          storeId,
+          quantity: { lte: this.prisma.inventory.fields.lowStockAlert },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.shift.groupBy({
+        by: ['storeId'],
+        where: { storeId, status: 'open' },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const summaries = branches.map((branch) => {
+      const sales = orders.find((row) => row.storeId === branch.id);
+      return {
+        ...branch,
+        revenue: Number(sales?._sum.totalAmount ?? 0),
+        orders: sales?._count._all ?? 0,
+        lowStockCount: stock.find((row) => row.storeId === branch.id)?._count._all ?? 0,
+        openShifts: shifts.find((row) => row.storeId === branch.id)?._count._all ?? 0,
+      };
+    });
+    return {
+      from: fromDay,
+      to: toDay,
+      totals: {
+        revenue: summaries.reduce((total, branch) => total + branch.revenue, 0),
+        orders: summaries.reduce((total, branch) => total + branch.orders, 0),
+      },
+      branches: summaries,
+    };
   }
 }

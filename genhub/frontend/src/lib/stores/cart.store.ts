@@ -125,14 +125,21 @@ useCartStore.subscribe((state) => {
   if (storageKey) localStorage.setItem(storageKey, JSON.stringify(state));
 });
 
-export function openCart(userId: string) {
-  const key = `cart:${userId}`;
+export function openCart(userId: string, storeId: string, migrateLegacy = false) {
+  const key = `cart:${userId}:${storeId}`;
   if (key === storageKey) return;
 
   storageKey = null;
   let saved: Partial<CartState> | null = null;
   try {
-    saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    const stored = localStorage.getItem(key);
+    const legacyKey = `cart:${userId}`;
+    const legacy = migrateLegacy ? localStorage.getItem(legacyKey) : null;
+    saved = JSON.parse(stored ?? legacy ?? 'null');
+    if (legacy) {
+      if (!stored) localStorage.setItem(key, legacy);
+      localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Dữ liệu hỏng: bắt đầu giỏ mới
   }

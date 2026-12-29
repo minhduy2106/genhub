@@ -1,9 +1,10 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { User, LogOut, ChevronDown } from 'lucide-react';
+import { User, LogOut, ChevronDown, GitBranch } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/lib/stores/auth.store';
+import { isOwner } from '@/lib/permissions';
 
 const roleLabels: Record<string, string> = {
   owner: 'Chủ cửa hàng',
@@ -49,7 +50,17 @@ export function TopBar() {
   const displayRole = user?.role ? (roleLabels[user.role] || user.role) : 'Nhân viên';
 
   return (
-    <header className="relative z-45 h-14 shrink-0 overflow-visible border-b border-gray-200/80 bg-white/80 backdrop-blur-md flex items-center justify-end px-4 lg:px-6">
+    <header className="relative z-45 h-14 shrink-0 overflow-visible border-b border-gray-200/80 bg-white/80 backdrop-blur-md flex items-center justify-between px-4 lg:px-6">
+      {isOwner(user) ? (
+        <button
+          onClick={() => router.push('/branches')}
+          className="flex max-w-[min(42vw,18rem)] items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-gray-50"
+          title="Quản lý chi nhánh"
+        >
+          <GitBranch className="h-4 w-4 shrink-0 text-[#FF6B35]" />
+          <span className="truncate text-sm font-semibold text-gray-700">{user?.store?.name ?? 'Chi nhánh'}</span>
+        </button>
+      ) : <span />}
       <div className="relative z-[90]" ref={dropdownRef}>
         <button
           onClick={() => setDropdownOpen(!dropdownOpen)}

@@ -31,7 +31,7 @@ export function canAccessPath(
     return hasPermission(user, 'reports:view');
   }
 
-  if (pathname.startsWith('/settings')) {
+  if (pathname.startsWith('/settings') || pathname.startsWith('/branches')) {
     return isOwner(user);
   }
 

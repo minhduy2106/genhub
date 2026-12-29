@@ -21,6 +21,7 @@ import { CreateStaffDto } from './dto/create-staff.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateStaffDto } from './dto/update-staff.dto';
 import { UpdateStoreDto } from './dto/update-store.dto';
+import { CreateBranchDto } from './dto/create-branch.dto';
 import { RegistrationOpenGuard } from './registration-open.guard';
 import { Public } from '../../common/decorators/public.decorator';
 import {
@@ -143,7 +144,17 @@ export class AuthController {
 
   @Get('me')
   getMe(@CurrentUser() user: JwtPayload) {
-    return this.authService.getMe(user.sub);
+    return this.authService.getMe(user.sub, user.storeId);
+  }
+
+  @Get('branches')
+  listBranches(@CurrentUser() user: JwtPayload) {
+    return this.authService.listBranches(user);
+  }
+
+  @Post('branches')
+  createBranch(@CurrentUser() user: JwtPayload, @Body() dto: CreateBranchDto) {
+    return this.authService.createBranch(user, dto);
   }
 
   @Get('store')
