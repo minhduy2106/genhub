@@ -74,7 +74,7 @@ sudo tailscale serve --bg --https=8443 http://127.0.0.1:3000
 tailscale serve status                                   # hiện địa chỉ https://...ts.net:8443
 ```
 
-- Ghi địa chỉ vừa hiện vào `FRONTEND_URL` trong `.env`.
+- Ghi địa chỉ HTTPS vừa hiện vào `FRONTEND_URL` trong `.env`. Backend từ chối khởi động nếu đặt URL HTTP ngoài địa chỉ loopback, vì trình duyệt chỉ lưu cookie phiên `Secure` qua HTTPS khi truy cập từ máy khác.
 - Cài Tailscale trên từng điện thoại, máy tính bảng, PC của cửa hàng.
 - Trang quản trị, mục Machines: chọn **Disable key expiry** cho máy chủ và các máy bán hàng, nếu không máy sẽ mất kết nối khi khóa hết hạn.
 - Giữ `FRONTEND_BIND_ADDR=127.0.0.1`. Giới hạn số lần đăng nhập sai dựa vào IP mà Tailscale Serve ghi vào `X-Forwarded-For`; ai vào thẳng cổng 3000 có thể giả IP này.
@@ -90,6 +90,14 @@ docker compose up -d --build
 docker compose ps                  # postgres, redis, backend phải là healthy
 docker compose logs backend        # không được có dòng ERROR hay WARNING ở đầu
 ```
+
+Nếu dùng Tailscale Serve hoặc Nginx trên cùng máy, đặt `TRUSTED_PROXY_IP` thành IP của proxy mà container frontend nhìn thấy. Trên Docker Engine Linux với mạng bridge mặc định, lấy IP gateway bằng lệnh sau:
+
+```bash
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q frontend)"
+```
+
+Điền IP vào `.env` rồi chạy `docker compose up -d frontend`. Chỉ dùng IP gateway khi cổng frontend chỉ mở cho proxy trên máy chủ. Nếu đổi mạng Docker, kiểm tra lại IP. Khi để trống, frontend dùng IP kết nối trực tiếp và bỏ qua `X-Forwarded-For`. Các máy qua cùng một proxy lúc đó dùng chung hạn mức đăng nhập.
 
 ### 5. Tạo tài khoản chủ cửa hàng, rồi khóa đăng ký
 

@@ -554,11 +554,13 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+      await this.revokeAllRefreshTokens(user.id, tx);
     });
-    await this.revokeAllRefreshTokens(user.id);
 
     // Delete the OTP from Redis after successful reset
     await this.redis.del(redisKey);
@@ -585,11 +587,13 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+      await this.revokeAllRefreshTokens(user.id, tx);
     });
-    await this.revokeAllRefreshTokens(user.id);
 
     return { message: 'Đổi mật khẩu thành công' };
   }
@@ -672,20 +676,23 @@ export class AuthService {
     });
     if (!staff) throw new NotFoundException('Nhân viên không tồn tại');
 
-    const updated = await this.prisma.user.update({
-      where: { id: staff.id },
-      data: { isActive },
-      include: {
-        role: {
-          include: {
-            permissions: {
-              include: { permission: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const updatedStaff = await tx.user.update({
+        where: { id: staff.id },
+        data: { isActive },
+        include: {
+          role: {
+            include: {
+              permissions: {
+                include: { permission: true },
+              },
             },
           },
         },
-      },
+      });
+      if (!isActive) await this.revokeAllRefreshTokens(staff.id, tx);
+      return updatedStaff;
     });
-    if (!isActive) await this.revokeAllRefreshTokens(staff.id);
 
     return this.toStaffItem(updated);
   }
@@ -820,20 +827,6 @@ export class AuthService {
     }
 
     const tokenHash = this.hashToken(token);
-    const tokenRecord = await this.prisma.refreshToken.findFirst({
-      where: {
-        tokenHash,
-        userId: user.id,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-    });
-    if (!tokenRecord) {
-      throw new UnauthorizedException(
-        'Refresh token không hợp lệ hoặc đã bị thu hồi',
-      );
-    }
-
     const permissions = user.role.permissions.map((rp) => rp.permission.slug);
     const tokens = this.generateTokens(
       user.id,
@@ -844,16 +837,34 @@ export class AuthService {
     );
 
     await this.prisma.$transaction(async (tx) => {
-      // The reply can get lost on shop Wi-Fi, so the old token works 5 more
-      // minutes. Repeats never extend that; disabling the user still revokes it.
-      await tx.refreshToken.update({
-        where: { id: tokenRecord.id },
-        data: {
-          expiresAt: new Date(
-            Math.min(tokenRecord.expiresAt.getTime(), Date.now() + 5 * 60_000),
-          ),
+      // Serialize rotation with user disable/password-reset revocation paths.
+      const lockedUser = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM "users"
+        WHERE "id" = ${user.id} AND "isActive" AND "deletedAt" IS NULL
+        FOR UPDATE
+      `;
+      if (lockedUser.length === 0) {
+        throw new UnauthorizedException(
+          'Người dùng không tồn tại hoặc đã bị vô hiệu hóa',
+        );
+      }
+
+      const now = new Date();
+      const rotated = await tx.refreshToken.updateMany({
+        where: {
+          tokenHash,
+          userId: user.id,
+          revokedAt: null,
+          expiresAt: { gt: now },
         },
+        data: { revokedAt: now },
       });
+      if (rotated.count !== 1) {
+        throw new UnauthorizedException(
+          'Refresh token không hợp lệ hoặc đã bị thu hồi',
+        );
+      }
 
       await tx.refreshToken.create({
         data: {
@@ -946,8 +957,11 @@ export class AuthService {
     });
   }
 
-  private async revokeAllRefreshTokens(userId: string) {
-    await this.prisma.refreshToken.updateMany({
+  private async revokeAllRefreshTokens(
+    userId: string,
+    db: Prisma.TransactionClient,
+  ) {
+    await db.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });

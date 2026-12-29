@@ -95,11 +95,20 @@ async function requestNewToken(failedToken: string | null): Promise<string | nul
 
 let pendingRefresh: Promise<string | null> | null = null;
 
-function refreshAccessToken(failedToken: string | null) {
-  const stored = getStoredToken();
-  if (stored && stored !== failedToken) return Promise.resolve(stored);
+async function refreshOnce(failedToken: string | null) {
+  // Các tab dùng chung cookie. Kiểm tra lại sau khi tab trước nhả khóa.
+  const refresh = () => {
+    const stored = getStoredToken();
+    return stored !== failedToken ? Promise.resolve(stored) : requestNewToken(failedToken);
+  };
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request('genhub:refresh', refresh);
+  }
+  return refresh();
+}
 
-  pendingRefresh ??= requestNewToken(failedToken).finally(() => {
+function refreshAccessToken(failedToken: string | null) {
+  pendingRefresh ??= refreshOnce(failedToken).finally(() => {
     pendingRefresh = null;
   });
   return pendingRefresh;

@@ -4,7 +4,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { lockStore } from '../../common/utils/lock-store.util';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { createSlug } from '../../common/utils/slug.util';
@@ -31,20 +33,23 @@ export class CategoriesService {
 
   async create(storeId: string, dto: CreateCategoryDto) {
     const name = dto.name.trim();
-    await this.ensureNameAvailable(storeId, name);
-    await this.ensureParentBelongsToStore(storeId, dto.parentId);
+    return this.prisma.$transaction(async (tx) => {
+      await lockStore(tx, storeId);
+      await this.ensureNameAvailable(storeId, name, undefined, tx);
+      await this.ensureParentBelongsToStore(storeId, dto.parentId, undefined, tx);
 
-    const slug = createSlug(name) + '-' + Date.now();
-    return this.prisma.category.create({
-      data: {
-        storeId,
-        name,
-        slug,
-        parentId: dto.parentId,
-        imageUrl: dto.imageUrl?.trim() || undefined,
-        sortOrder: dto.sortOrder ?? 0,
-        isActive: dto.isActive ?? true,
-      },
+      const slug = createSlug(name) + '-' + Date.now();
+      return tx.category.create({
+        data: {
+          storeId,
+          name,
+          slug,
+          parentId: dto.parentId,
+          imageUrl: dto.imageUrl?.trim() || undefined,
+          sortOrder: dto.sortOrder ?? 0,
+          isActive: dto.isActive ?? true,
+        },
+      });
     });
   }
 
@@ -61,26 +66,33 @@ export class CategoriesService {
   }
 
   async update(id: string, storeId: string, dto: UpdateCategoryDto) {
-    await this.findOne(id, storeId);
+    return this.prisma.$transaction(async (tx) => {
+      await lockStore(tx, storeId);
+      const current = await tx.category.findFirst({
+        where: { id, storeId, isActive: true },
+        select: { id: true },
+      });
+      if (!current) throw new NotFoundException('Không tìm thấy danh mục');
 
-    const nextName = dto.name?.trim();
-    if (nextName) {
-      await this.ensureNameAvailable(storeId, nextName, id);
-    }
+      const nextName = dto.name?.trim();
+      if (nextName) {
+        await this.ensureNameAvailable(storeId, nextName, id, tx);
+      }
 
-    if (dto.parentId !== undefined) {
-      await this.ensureParentBelongsToStore(storeId, dto.parentId, id);
-    }
+      if (dto.parentId !== undefined) {
+        await this.ensureParentBelongsToStore(storeId, dto.parentId, id, tx);
+      }
 
-    return this.prisma.category.update({
-      where: { id },
-      data: {
-        ...(nextName && { name: nextName }),
-        ...(dto.parentId !== undefined && { parentId: dto.parentId || null }),
-        ...(dto.imageUrl !== undefined && { imageUrl: dto.imageUrl?.trim() || null }),
-        sortOrder: dto.sortOrder ?? undefined,
-        isActive: dto.isActive ?? undefined,
-      },
+      return tx.category.update({
+        where: { id },
+        data: {
+          ...(nextName && { name: nextName }),
+          ...(dto.parentId !== undefined && { parentId: dto.parentId || null }),
+          ...(dto.imageUrl !== undefined && { imageUrl: dto.imageUrl?.trim() || null }),
+          sortOrder: dto.sortOrder ?? undefined,
+          isActive: dto.isActive ?? undefined,
+        },
+      });
     });
   }
 
@@ -88,6 +100,7 @@ export class CategoriesService {
     await this.findOne(id, storeId);
 
     return this.prisma.$transaction(async (tx) => {
+      await lockStore(tx, storeId);
       await tx.product.updateMany({
         where: { storeId, categoryId: id, deletedAt: null },
         data: { categoryId: null },
@@ -108,12 +121,13 @@ export class CategoriesService {
     storeId: string,
     name: string,
     ignoreId?: string,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
   ) {
     if (!name) {
       throw new BadRequestException('Tên danh mục không được để trống');
     }
 
-    const existing = await this.prisma.category.findFirst({
+    const existing = await db.category.findFirst({
       where: {
         storeId,
         name,
@@ -132,6 +146,7 @@ export class CategoriesService {
     storeId: string,
     parentId?: string | null,
     currentId?: string,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
   ) {
     if (!parentId) return;
 
@@ -139,7 +154,7 @@ export class CategoriesService {
       throw new BadRequestException('Danh mục không thể là danh mục cha của chính nó');
     }
 
-    const parent = await this.prisma.category.findFirst({
+    const parent = await db.category.findFirst({
       where: { id: parentId, storeId, isActive: true },
       select: { id: true },
     });
