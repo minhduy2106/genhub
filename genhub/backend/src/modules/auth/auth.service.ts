@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { createHash } from 'crypto';
+import { createHash, randomInt, randomUUID } from 'crypto';
 import nodemailer from 'nodemailer';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -16,6 +16,7 @@ import { RedisService } from '../../redis/redis.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { CreateStaffDto } from './dto/create-staff.dto';
+import { UpdateStoreDto } from './dto/update-store.dto';
 import { createSlug } from '../../common/utils/slug.util';
 import { JwtPayload } from '../../common/decorators/current-user.decorator';
 
@@ -155,9 +156,9 @@ const SYSTEM_PERMISSION_DEFINITIONS = [
 ] as const;
 
 const STAFF_PERMISSION_SLUGS = [
+  'shifts:manage',
   'products:view',
   'inventory:view',
-  'inventory:adjust',
   'orders:view',
   'orders:create',
   'orders:update',
@@ -170,6 +171,7 @@ const ACCESS_TOKEN_TTL = '15m';
 const REFRESH_TOKEN_TTL = '30d';
 const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
 const OTP_TTL_SECONDS = 15 * 60;
+const OTP_MAX_TRIES = 5;
 const OTP_RATE_LIMIT_TTL_SECONDS = 15 * 60;
 const OTP_RATE_LIMIT_MAX = 5;
 
@@ -339,22 +341,10 @@ export class AuthService {
     if (existing) throw new ConflictException('Email đã được sử dụng');
 
     const rateLimitKey = `register_verify:attempts:${normalizedEmail}`;
-    const attempts = await this.redis.get(rateLimitKey);
-    if (attempts && parseInt(attempts) >= OTP_RATE_LIMIT_MAX) {
-      throw new BadRequestException(
-        'Quá nhiều yêu cầu. Vui lòng thử lại sau 15 phút',
-      );
-    }
-
-    const currentAttempts = attempts ? parseInt(attempts) + 1 : 1;
-    await this.redis.set(
-      rateLimitKey,
-      currentAttempts.toString(),
-      OTP_RATE_LIMIT_TTL_SECONDS,
-    );
+    await this.limitOtpRequests(rateLimitKey);
 
     const code = this.generateOtpCode();
-    await this.redis.set(
+    await this.redis.setOtp(
       this.getRegistrationVerificationKey(normalizedEmail),
       code,
       OTP_TTL_SECONDS,
@@ -370,12 +360,7 @@ export class AuthService {
 
     // Rate limit: max 5 OTP requests per email per 15 minutes
     const rateLimitKey = `otp:attempts:${normalizedEmail}`;
-    const attempts = await this.redis.get(rateLimitKey);
-    if (attempts && parseInt(attempts) >= 5) {
-      throw new BadRequestException(
-        'Quá nhiều yêu cầu. Vui lòng thử lại sau 15 phút',
-      );
-    }
+    await this.limitOtpRequests(rateLimitKey);
 
     const user = await this.prisma.user.findFirst({
       where: { email: normalizedEmail, deletedAt: null, isActive: true },
@@ -386,28 +371,29 @@ export class AuthService {
       return { message: 'Nếu email tồn tại, mã xác nhận đã được gửi' };
     }
 
-    // Increment attempt counter
-    const currentAttempts = attempts ? parseInt(attempts) + 1 : 1;
-    await this.redis.set(
-      rateLimitKey,
-      currentAttempts.toString(),
-      OTP_RATE_LIMIT_TTL_SECONDS,
-    );
-
     // Generate 6-digit OTP
     const code = this.generateOtpCode();
 
     // Store in Redis with 15 minute expiry
     const redisKey = `password_reset:${normalizedEmail}`;
-    await this.redis.set(redisKey, code, OTP_TTL_SECONDS);
+    await this.redis.setOtp(redisKey, code, OTP_TTL_SECONDS);
 
     await this.sendPasswordResetEmail(normalizedEmail, code);
 
     return { message: 'Mã xác nhận đã được gửi đến email của bạn' };
   }
 
+  private async limitOtpRequests(key: string) {
+    const attempts = await this.redis.hit(key, OTP_RATE_LIMIT_TTL_SECONDS);
+    if (attempts > OTP_RATE_LIMIT_MAX) {
+      throw new BadRequestException(
+        'Quá nhiều yêu cầu. Vui lòng thử lại sau 15 phút',
+      );
+    }
+  }
+
   private generateOtpCode() {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return randomInt(100000, 1000000).toString();
   }
 
   private getRegistrationVerificationKey(email: string) {
@@ -415,11 +401,14 @@ export class AuthService {
   }
 
   private async verifyRegistrationCode(email: string, code: string) {
-    const storedCode = await this.redis.get(
+    const valid = await this.redis.verifyOtp(
       this.getRegistrationVerificationKey(email),
+      code,
+      OTP_MAX_TRIES,
+      OTP_TTL_SECONDS,
     );
 
-    if (!storedCode || storedCode !== code) {
+    if (!valid) {
       throw new BadRequestException(
         'Mã xác nhận email không hợp lệ hoặc đã hết hạn',
       );
@@ -544,9 +533,14 @@ export class AuthService {
     const normalizedEmail = email.trim().toLowerCase();
 
     const redisKey = `password_reset:${normalizedEmail}`;
-    const storedCode = await this.redis.get(redisKey);
+    const valid = await this.redis.verifyOtp(
+      redisKey,
+      code,
+      OTP_MAX_TRIES,
+      OTP_TTL_SECONDS,
+    );
 
-    if (!storedCode || storedCode !== code) {
+    if (!valid) {
       throw new BadRequestException('Mã xác nhận không hợp lệ hoặc đã hết hạn');
     }
 
@@ -614,15 +608,7 @@ export class AuthService {
     });
   }
 
-  async updateStore(
-    user: JwtPayload,
-    data: {
-      name?: string;
-      phone?: string;
-      address?: string;
-      settings?: Record<string, unknown>;
-    },
-  ) {
+  async updateStore(user: JwtPayload, data: UpdateStoreDto) {
     this.ensureOwner(user);
 
     const updateData: Prisma.StoreUpdateInput = {
@@ -670,7 +656,48 @@ export class AuthService {
       orderBy: { createdAt: 'desc' },
     });
 
-    return staff.map((member) => ({
+    return staff.map((member) => this.toStaffItem(member));
+  }
+
+  async setStaffActive(user: JwtPayload, staffId: string, isActive: boolean) {
+    this.ensureOwner(user);
+
+    const staff = await this.prisma.user.findFirst({
+      where: {
+        id: staffId,
+        storeId: user.storeId,
+        deletedAt: null,
+        isOwner: false,
+      },
+    });
+    if (!staff) throw new NotFoundException('Nhân viên không tồn tại');
+
+    const updated = await this.prisma.user.update({
+      where: { id: staff.id },
+      data: { isActive },
+      include: {
+        role: {
+          include: {
+            permissions: {
+              include: { permission: true },
+            },
+          },
+        },
+      },
+    });
+    if (!isActive) await this.revokeAllRefreshTokens(staff.id);
+
+    return this.toStaffItem(updated);
+  }
+
+  private toStaffItem(
+    member: Prisma.UserGetPayload<{
+      include: {
+        role: { include: { permissions: { include: { permission: true } } } };
+      };
+    }>,
+  ) {
+    return {
       id: member.id,
       fullName: member.fullName,
       email: member.email,
@@ -680,7 +707,7 @@ export class AuthService {
       permissions: member.role.permissions.map((rp) => rp.permission.slug),
       createdAt: member.createdAt,
       lastLoginAt: member.lastLoginAt,
-    }));
+    };
   }
 
   async createStaff(user: JwtPayload, dto: CreateStaffDto) {
@@ -757,81 +784,87 @@ export class AuthService {
   }
 
   async refreshToken(token: string | null) {
+    if (!token) {
+      throw new UnauthorizedException('Refresh token không được để trống');
+    }
+
+    // Only a bad token is a 401: the frontend logs the user out on it, so a
+    // database failure below must surface as a 500 instead.
+    let payload: { sub: string; type: string };
     try {
-      if (!token) {
-        throw new UnauthorizedException('Refresh token không được để trống');
-      }
-
-      const payload = this.jwtService.verify<{ sub: string; type: string }>(
-        token,
-      );
-
-      if (payload.type !== 'refresh') {
-        throw new UnauthorizedException('Token không hợp lệ');
-      }
-
-      const user = await this.prisma.user.findUnique({
-        where: { id: payload.sub },
-        include: {
-          role: {
-            include: { permissions: { include: { permission: true } } },
-          },
-          store: true,
-        },
-      });
-
-      if (!user || !user.isActive || user.deletedAt) {
-        throw new UnauthorizedException(
-          'Người dùng không tồn tại hoặc đã bị vô hiệu hóa',
-        );
-      }
-
-      const tokenHash = this.hashToken(token);
-      const tokenRecord = await this.prisma.refreshToken.findFirst({
-        where: {
-          tokenHash,
-          userId: user.id,
-          revokedAt: null,
-          expiresAt: { gt: new Date() },
-        },
-      });
-      if (!tokenRecord) {
-        throw new UnauthorizedException(
-          'Refresh token không hợp lệ hoặc đã bị thu hồi',
-        );
-      }
-
-      const permissions = user.role.permissions.map((rp) => rp.permission.slug);
-      const tokens = this.generateTokens(
-        user.id,
-        user.storeId,
-        user.role.slug,
-        permissions,
-        user.fullName,
-      );
-
-      await this.prisma.$transaction(async (tx) => {
-        await tx.refreshToken.update({
-          where: { id: tokenRecord.id },
-          data: { revokedAt: new Date() },
-        });
-
-        await tx.refreshToken.create({
-          data: {
-            userId: user.id,
-            tokenHash: this.hashToken(tokens.refreshToken),
-            expiresAt: this.getRefreshTokenExpiresAt(),
-          },
-        });
-      });
-
-      return tokens;
-    } catch (error) {
-      if (error instanceof UnauthorizedException) throw error;
+      payload = this.jwtService.verify(token);
+    } catch {
       throw new UnauthorizedException(
         'Refresh token không hợp lệ hoặc đã hết hạn',
       );
     }
+
+    if (payload.type !== 'refresh') {
+      throw new UnauthorizedException('Token không hợp lệ');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+      include: {
+        role: {
+          include: { permissions: { include: { permission: true } } },
+        },
+        store: true,
+      },
+    });
+
+    if (!user || !user.isActive || user.deletedAt) {
+      throw new UnauthorizedException(
+        'Người dùng không tồn tại hoặc đã bị vô hiệu hóa',
+      );
+    }
+
+    const tokenHash = this.hashToken(token);
+    const tokenRecord = await this.prisma.refreshToken.findFirst({
+      where: {
+        tokenHash,
+        userId: user.id,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+    });
+    if (!tokenRecord) {
+      throw new UnauthorizedException(
+        'Refresh token không hợp lệ hoặc đã bị thu hồi',
+      );
+    }
+
+    const permissions = user.role.permissions.map((rp) => rp.permission.slug);
+    const tokens = this.generateTokens(
+      user.id,
+      user.storeId,
+      user.role.slug,
+      permissions,
+      user.fullName,
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      // The reply can get lost on shop Wi-Fi, so the old token works 5 more
+      // minutes. Repeats never extend that; disabling the user still revokes it.
+      await tx.refreshToken.update({
+        where: { id: tokenRecord.id },
+        data: {
+          expiresAt: new Date(
+            Math.min(tokenRecord.expiresAt.getTime(), Date.now() + 5 * 60_000),
+          ),
+        },
+      });
+
+      await tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: this.hashToken(tokens.refreshToken),
+          expiresAt: this.getRefreshTokenExpiresAt(),
+        },
+      });
+    });
+
+    return tokens;
   }
 
   async logout(token: string | null) {
@@ -873,7 +906,7 @@ export class AuthService {
     });
     const refreshToken = this.jwtService.sign(
       { sub: userId, type: 'refresh' },
-      { expiresIn: REFRESH_TOKEN_TTL },
+      { expiresIn: REFRESH_TOKEN_TTL, jwtid: randomUUID() },
     );
     return { accessToken, refreshToken };
   }

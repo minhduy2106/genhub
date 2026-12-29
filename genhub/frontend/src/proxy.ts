@@ -4,8 +4,17 @@ import type { NextRequest } from 'next/server';
 const publicRoutes = ['/login', '/register', '/forgot-password'];
 
 export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, searchParams } = request.nextUrl;
   const refreshToken = request.cookies.get('refreshToken')?.value;
+
+  // The client was told its session is over (SESSION_EXPIRED_PATH in lib/api.ts), but the
+  // httpOnly cookie remains. Drop it here, or the redirect below hides the login form.
+  // Redirect to a clean URL so that "Back" after the next login does not drop the new cookie.
+  if (pathname === '/login' && searchParams.has('expired')) {
+    const response = NextResponse.redirect(new URL('/login', request.url));
+    response.cookies.delete('refreshToken');
+    return response;
+  }
 
   // Do not gate protected routes at the edge by token presence alone.
   // The app shell rehydrates the access token client-side and checks authorization there.

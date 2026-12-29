@@ -14,6 +14,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
 import { ProductQueryDto } from './dto/product-query.dto';
 import {
   CurrentUser,
@@ -112,9 +113,9 @@ export class ProductsController {
   update(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body() dto: Partial<CreateProductDto>,
+    @Body() dto: UpdateProductDto,
   ) {
-    return this.service.update(id, user.storeId, dto);
+    return this.service.update(id, user.storeId, user.sub, dto);
   }
 
   @Delete(':id')

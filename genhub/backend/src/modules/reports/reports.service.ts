@@ -1,5 +1,17 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SELLABLE_STOCK } from '../inventory/inventory.service';
+
+const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseReportDate(value: string) {
+  if (ISO_DATE_ONLY.test(value)) {
+    const [year, month, day] = value.split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day) - VIETNAM_OFFSET_MS);
+  }
+  return new Date(value);
+}
 
 @Injectable()
 export class ReportsService {
@@ -41,10 +53,7 @@ export class ReportsService {
           where: { storeId, deletedAt: null, createdAt: { gte: today } },
         }),
         this.prisma.inventory.findMany({
-          where: {
-            storeId,
-            product: { deletedAt: null },
-          },
+          where: { storeId, ...SELLABLE_STOCK },
           select: {
             quantity: true,
             lowStockAlert: true,
@@ -53,8 +62,8 @@ export class ReportsService {
       ]);
 
     // Doanh thu 7 ngày
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+    const sevenDaysAgo = new Date(today);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
     const revenueOrders = await this.prisma.order.findMany({
       where: {
         storeId,
@@ -134,22 +143,29 @@ export class ReportsService {
   }
 
   async revenue(storeId: string, from?: string, to?: string) {
-    if (from && isNaN(new Date(from).getTime())) {
+    const fromDate = from ? parseReportDate(from) : undefined;
+    const toDate = to ? parseReportDate(to) : undefined;
+    if (fromDate && isNaN(fromDate.getTime())) {
       throw new BadRequestException(
         'Invalid "from" date format. Use ISO 8601.',
       );
     }
-    if (to && isNaN(new Date(to).getTime())) {
+    if (toDate && isNaN(toDate.getTime())) {
       throw new BadRequestException('Invalid "to" date format. Use ISO 8601.');
     }
+    const toIsDateOnly = !!to && ISO_DATE_ONLY.test(to);
     const where = {
       storeId,
       status: 'completed' as const,
       deletedAt: null,
       ...((from || to) && {
         createdAt: {
-          ...(from && { gte: new Date(from) }),
-          ...(to && { lte: new Date(to) }),
+          ...(fromDate && { gte: fromDate }),
+          ...(toDate && {
+            [toIsDateOnly ? 'lt' : 'lte']: toIsDateOnly
+              ? new Date(toDate.getTime() + 24 * 60 * 60 * 1000)
+              : toDate,
+          }),
         },
       }),
     };

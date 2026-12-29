@@ -39,8 +39,49 @@ const demoProducts: Array<{
   { name: 'Xoài cát Hòa Lộc', sku: 'TC-XOAI-001', price: 85000, costPrice: 60000, category: 'traiCay', unit: 'kg' },
 ];
 
+async function grantCashierPermissions(roleId: string) {
+  const slugs = [
+    'products:view',
+    'inventory:view',
+    'orders:view',
+    'orders:create',
+    'customers:view',
+    'customers:create',
+    'shifts:manage',
+  ];
+
+  await prisma.$transaction(async (tx) => {
+    for (const slug of slugs) {
+      const [module, action] = slug.split(':');
+      const permission = await tx.permission.upsert({
+        where: { slug },
+        create: { slug, module, action },
+        update: {},
+      });
+      const key = { roleId, permissionId: permission.id };
+      await tx.rolePermission.upsert({
+        where: { roleId_permissionId: key },
+        create: key,
+        update: {},
+      });
+    }
+  });
+}
+
 async function main() {
   console.log('🌱 Seeding database...');
+
+  const existing = await prisma.user.findFirst({
+    where: {
+      email: 'mai@genhub.vn',
+      store: { slug: 'cua-hang-demo-genhub' },
+      role: { slug: 'cashier', isSystem: true, storeId: null },
+    },
+  });
+  if (existing) {
+    await grantCashierPermissions(existing.roleId);
+    return;
+  }
 
   const ownerRole = await prisma.role.create({
     data: { name: 'Chủ cửa hàng', slug: 'owner', isSystem: true },
@@ -51,6 +92,7 @@ async function main() {
   const cashierRole = await prisma.role.create({
     data: { name: 'Thu ngân', slug: 'cashier', isSystem: true },
   });
+  await grantCashierPermissions(cashierRole.id);
   await prisma.role.create({
     data: { name: 'Nhân viên kho', slug: 'warehouse', isSystem: true },
   });
@@ -128,5 +170,8 @@ async function main() {
 }
 
 main()
-  .catch(console.error)
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
   .finally(() => prisma.$disconnect());

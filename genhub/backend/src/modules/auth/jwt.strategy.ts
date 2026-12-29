@@ -14,7 +14,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  async validate(payload: JwtPayload): Promise<JwtPayload> {
+  async validate(payload: JwtPayload & { type?: string }): Promise<JwtPayload> {
+    // Refresh tokens are signed with the same secret but live 30 days.
+    if (payload.type === 'refresh') {
+      throw new UnauthorizedException('Phiên đăng nhập không hợp lệ');
+    }
+
     const user = await this.prisma.user.findFirst({
       where: { id: payload.sub, deletedAt: null, isActive: true },
       include: {

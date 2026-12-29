@@ -1,10 +1,12 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Plus, Search, Loader2, X, UserPlus } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { formatCurrency, formatDate } from '@/lib/utils/format';
 import { toast } from 'sonner';
+import { LoadError } from '@/components/common/LoadError';
+import { Pagination } from '@/components/common/Pagination';
 
 /* ---------- Types ---------- */
 interface Customer {
@@ -179,59 +181,53 @@ function AddCustomerModal({ onClose, onCreated }: AddCustomerModalProps) {
 /* ---------- Page ---------- */
 export default function CustomersPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [meta, setMeta] = useState<PaginatedResponse['meta'] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [showAddModal, setShowAddModal] = useState(false);
+  const latestRequest = useRef(0);
 
-  const fetchCustomers = useCallback(async (q?: string) => {
+  const fetchCustomers = useCallback(async () => {
+    // Replies can arrive out of order while typing or paging; only the last one counts.
+    const request = ++latestRequest.current;
     setLoading(true);
     try {
-      const query = q ? `&search=${encodeURIComponent(q)}` : '';
-      const res = await apiFetch<PaginatedResponse | Customer[]>(
-        `/customers?page=1&limit=50${query}`,
-      );
-      if (Array.isArray(res)) {
-        setCustomers(res);
-      } else if (res && typeof res === 'object' && 'data' in res) {
-        setCustomers(res.data);
-      } else {
-        setCustomers([]);
-      }
+      const params = new URLSearchParams({ page: String(page), limit: '50' });
+      if (search) params.set('search', search);
+      const res = await apiFetch<PaginatedResponse>(`/customers?${params.toString()}`);
+      if (request !== latestRequest.current) return;
+      setCustomers(res.data);
+      setMeta(res.meta);
+      setLoadError(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Không thể tải danh sách khách hàng');
-      setCustomers([]);
+      if (request !== latestRequest.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Vui lòng thử lại');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, []);
+  }, [page, search]);
 
-  /* Initial load */
   useEffect(() => {
     fetchCustomers();
   }, [fetchCustomers]);
 
-  /* Debounced search — skip on initial empty value to avoid double-fetch */
   useEffect(() => {
-    if (search === '') return;
     const timer = setTimeout(() => {
-      fetchCustomers(search.trim() || undefined);
+      setSearch(searchInput.trim());
+      setPage(1);
     }, 400);
     return () => clearTimeout(timer);
-  }, [search, fetchCustomers]);
+  }, [searchInput]);
 
-  /* Reset to full list when search is cleared after having typed something */
-  const handleSearchChange = (value: string) => {
-    setSearch(value);
-    if (value === '') {
-      fetchCustomers();
-    }
-  };
-
-  const handleCreated = useCallback(() => {
+  const handleCreated = () => {
     setShowAddModal(false);
-    // Refresh customer list (respecting current search)
-    fetchCustomers(search.trim() || undefined);
-  }, [fetchCustomers, search]);
+    // New customers are listed first, so show page 1 (respecting current search)
+    if (page === 1) fetchCustomers();
+    else setPage(1);
+  };
 
   return (
     <div className="space-y-4">
@@ -251,13 +247,13 @@ export default function CustomersPage() {
         <input
           type="text"
           placeholder="Tìm theo tên, SĐT..."
-          value={search}
-          onChange={(e) => handleSearchChange(e.target.value)}
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
           className="w-full pl-10 pr-4 py-2.5 border rounded-lg bg-white focus:ring-2 focus:ring-[#FF6B35]/50 focus:outline-none"
         />
-        {search && (
+        {searchInput && (
           <button
-            onClick={() => handleSearchChange('')}
+            onClick={() => setSearchInput('')}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
           >
             <X className="h-4 w-4" />
@@ -270,6 +266,8 @@ export default function CustomersPage() {
           <div className="flex justify-center py-16">
             <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
           </div>
+        ) : loadError ? (
+          <LoadError title="Không tải được danh sách khách hàng" message={loadError} onRetry={fetchCustomers} />
         ) : customers.length === 0 ? (
           <div className="text-center py-16 text-gray-400">
             {search ? (
@@ -330,6 +328,7 @@ export default function CustomersPage() {
           </table>
           </div>
         )}
+        {!loading && !loadError && meta && <Pagination meta={meta} onPageChange={setPage} />}
       </div>
 
       {showAddModal && (

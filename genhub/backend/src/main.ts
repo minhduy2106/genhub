@@ -3,12 +3,16 @@ import { ValidationPipe } from '@nestjs/common';
 import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { join } from 'path';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseTransformInterceptor } from './common/interceptors/response-transform.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Rate limits use the client IP: believe X-Forwarded-For from private proxies only.
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+  app.enableShutdownHooks();
   const uploadsDir = join(process.cwd(), 'uploads');
   const extraOrigins = (process.env.CORS_ORIGINS ?? '')
     .split(',')
@@ -53,7 +57,9 @@ async function bootstrap() {
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
-      transformOptions: { enableImplicitConversion: true },
+      // Keep object/array values from being coerced into strings; numeric query
+      // fields opt into conversion explicitly with @Type(() => Number).
+      transformOptions: { enableImplicitConversion: false },
     }),
   );
   app.useGlobalFilters(new HttpExceptionFilter());

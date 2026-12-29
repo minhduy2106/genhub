@@ -18,6 +18,11 @@ function getErrorMessage(json: unknown, fallback: string) {
   return fallback;
 }
 
+// The form is taller than a phone screen, so an error above it would appear out of view.
+function scrollToError(element: HTMLDivElement | null) {
+  element?.scrollIntoView({ block: 'center' });
+}
+
 export default function RegisterPage() {
   const router = useRouter();
   const setAuth = useAuthStore((s) => s.setAuth);
@@ -182,7 +187,7 @@ export default function RegisterPage() {
         </div>
 
         {error && (
-          <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+          <div ref={scrollToError} role="alert" className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
             {error}
           </div>
         )}

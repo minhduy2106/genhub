@@ -1,5 +1,18 @@
 export const API_URL = '/api/v1';
 
+// Tham số expired báo cho proxy.ts biết phiên đã hết, để không đẩy người dùng ngược về trang trong
+export const SESSION_EXPIRED_PATH = '/login?expired=1';
+
+// status = 0: không nhận được trả lời (mất mạng, quá thời gian chờ)
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export function resolveAssetUrl(url?: string | null) {
   if (!url) return null;
   if (/^https?:\/\//i.test(url)) return url;
@@ -35,66 +48,91 @@ function extractErrorMessage(json: unknown) {
   return null;
 }
 
-export async function refreshAccessToken(): Promise<string | null> {
-  const refreshRes = await fetch(`${API_URL}/auth/refresh`, {
+function getStoredToken() {
+  return typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+}
+
+async function request(path: string, options?: RequestInit) {
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      // Wi-Fi rớt giữa chừng thì fetch có thể treo mãi. Tải ảnh lên được phép lâu hơn.
+      ...(options?.body instanceof FormData ? {} : { signal: AbortSignal.timeout(30_000) }),
+      ...options,
+    });
+    return { res, json: await readJsonSafely(res) };
+  } catch {
+    throw new ApiError('Không kết nối được máy chủ. Vui lòng kiểm tra mạng rồi thử lại.', 0);
+  }
+}
+
+function toApiError(res: Response, json: unknown) {
+  return new ApiError(
+    extractErrorMessage(json) || `Máy chủ gặp lỗi (${res.status}). Vui lòng thử lại.`,
+    res.status,
+  );
+}
+
+// Trả về null chỉ khi máy chủ nói phiên không còn hợp lệ; lỗi khác thì ném ra
+async function requestNewToken(failedToken: string | null): Promise<string | null> {
+  const { res, json } = await request('/auth/refresh', {
     method: 'POST',
     credentials: 'include',
   });
 
-  if (!refreshRes.ok) return null;
+  if (res.status === 401) {
+    // Refresh token chỉ dùng được một lần: tab khác có thể vừa đổi xong, chờ nó lưu token mới
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const stored = getStoredToken();
+    return stored !== failedToken ? stored : null;
+  }
 
-  const refreshJson = await readJsonSafely(refreshRes);
-  const newToken = refreshJson?.data?.accessToken ?? refreshJson?.accessToken;
-
-  if (!newToken || typeof window === 'undefined') return null;
+  const newToken = json?.data?.accessToken ?? json?.accessToken;
+  if (!res.ok || !newToken) throw toApiError(res, json);
 
   localStorage.setItem('accessToken', newToken);
   return newToken;
 }
 
-export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-  const shouldSendJsonHeader = hasJsonBody(options);
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      ...(shouldSendJsonHeader ? { 'Content-Type': 'application/json' } : {}),
-      ...(token && { Authorization: `Bearer ${token}` }),
-      ...options?.headers,
-    },
+let pendingRefresh: Promise<string | null> | null = null;
+
+function refreshAccessToken(failedToken: string | null) {
+  const stored = getStoredToken();
+  if (stored && stored !== failedToken) return Promise.resolve(stored);
+
+  pendingRefresh ??= requestNewToken(failedToken).finally(() => {
+    pendingRefresh = null;
   });
+  return pendingRefresh;
+}
+
+export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const send = (token: string | null) =>
+    request(path, {
+      ...options,
+      headers: {
+        ...(hasJsonBody(options) ? { 'Content-Type': 'application/json' } : {}),
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...options?.headers,
+      },
+    });
+
+  const token = getStoredToken();
+  let { res, json } = await send(token);
 
   if (res.status === 401) {
-    try {
-      const newToken = await refreshAccessToken();
+    const newToken = await refreshAccessToken(token);
 
-      if (newToken) {
-        const retryRes = await fetch(`${API_URL}${path}`, {
-          ...options,
-          headers: {
-            ...(shouldSendJsonHeader ? { 'Content-Type': 'application/json' } : {}),
-            Authorization: `Bearer ${newToken}`,
-            ...options?.headers,
-          },
-        });
-        const retryJson = await readJsonSafely(retryRes);
-        if (!retryRes.ok) {
-          throw new Error(extractErrorMessage(retryJson) || 'Request failed');
-        }
-        return (retryJson?.data ?? retryJson) as T;
+    if (!newToken) {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('accessToken');
+        window.location.href = SESSION_EXPIRED_PATH;
       }
-    } catch (refreshErr) {
-      console.error('[apiFetch] Token refresh failed:', refreshErr);
+      throw new ApiError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 401);
     }
 
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('accessToken');
-      window.location.href = '/login';
-    }
-    throw new Error('Unauthorized');
+    ({ res, json } = await send(newToken));
   }
 
-  const json = await readJsonSafely(res);
-  if (!res.ok) throw new Error(extractErrorMessage(json) || 'Request failed');
+  if (!res.ok) throw toApiError(res, json);
   return (json?.data ?? json) as T;
 }

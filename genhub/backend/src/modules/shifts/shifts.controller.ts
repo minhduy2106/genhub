@@ -1,5 +1,7 @@
 import { Controller, Get, Post, Patch, Param, Body } from '@nestjs/common';
 import { ShiftsService } from './shifts.service';
+import { CloseShiftDto } from './dto/close-shift.dto';
+import { OpenShiftDto } from './dto/open-shift.dto';
 import {
   CurrentUser,
   JwtPayload,
@@ -12,11 +14,8 @@ export class ShiftsController {
 
   @Post('open')
   @RequirePermissions('shifts:manage')
-  open(
-    @CurrentUser() user: JwtPayload,
-    @Body('openingCash') openingCash: number,
-  ) {
-    return this.service.open(user.storeId, user.sub, openingCash ?? 0);
+  open(@CurrentUser() user: JwtPayload, @Body() dto: OpenShiftDto) {
+    return this.service.open(user.storeId, user.sub, dto.openingCash ?? 0);
   }
 
   @Patch(':id/close')
@@ -24,19 +23,20 @@ export class ShiftsController {
   close(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body() body: { closingCash: number; notes?: string },
+    @Body() dto: CloseShiftDto,
   ) {
     return this.service.close(
       id,
       user.storeId,
       user.sub,
-      body.closingCash,
-      body.notes,
+      dto.closingCash,
+      dto.notes,
+      user.role === 'owner' || user.permissions.includes('shifts:view'),
     );
   }
 
   @Get('current')
-  @RequirePermissions('shifts:view')
+  @RequirePermissions('shifts:manage')
   current(@CurrentUser() user: JwtPayload) {
     return this.service.current(user.storeId, user.sub);
   }

@@ -57,7 +57,6 @@ export default function ReportsPage() {
 
   const revenue = Number(data.revenue?.total ?? 0);
   const orders = data.orders?.total ?? 0;
-  const estimatedProfit = Math.round(revenue * 0.25);
 
   // Build revenue chart from daily-aggregated data
   const chartByDate = (data.revenueChart ?? []).reduce<Record<string, number>>((acc, item) => {
@@ -73,7 +72,7 @@ export default function ReportsPage() {
       <h1 className="text-2xl font-bold">Báo cáo</h1>
 
       {/* Revenue Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl p-6 shadow-sm">
           <p className="text-sm text-gray-500">Doanh thu hôm nay</p>
           <p className="text-3xl font-bold mt-2">{formatCurrency(revenue)}</p>
@@ -83,11 +82,6 @@ export default function ReportsPage() {
           <p className="text-sm text-gray-500">Đơn hàng hôm nay</p>
           <p className="text-3xl font-bold mt-2">{orders}</p>
           <p className="text-sm text-gray-400 mt-1">Dữ liệu thực tế</p>
-        </div>
-        <div className="bg-white rounded-xl p-6 shadow-sm">
-          <p className="text-sm text-gray-500">Lợi nhuận ước tính (25%)</p>
-          <p className="text-3xl font-bold mt-2">{formatCurrency(estimatedProfit)}</p>
-          <p className="text-sm text-gray-400 mt-1">Ước tính, không dựa trên giá vốn thực tế</p>
         </div>
       </div>
 

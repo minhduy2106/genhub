@@ -8,8 +8,10 @@ import {
   Query,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { CreatePosOrderDto } from './dto/create-pos-order.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
+import { UpdateOrderDto } from './dto/update-order.dto';
 import {
   CurrentUser,
   JwtPayload,
@@ -32,7 +34,7 @@ export class OrdersController {
     @CurrentUser() user: JwtPayload,
     @Body() dto: CreatePosOrderDto,
   ) {
-    return this.service.createPosOrder(user.storeId, user.sub, dto);
+    return this.service.createPosOrder(user, dto);
   }
 
   @Get(':id')
@@ -46,9 +48,9 @@ export class OrdersController {
   cancel(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body('reason') reason?: string,
+    @Body() dto: CancelOrderDto,
   ) {
-    return this.service.cancel(id, user.storeId, user.sub, reason);
+    return this.service.cancel(id, user, dto.reason);
   }
 
   @Patch(':id/complete')
@@ -62,12 +64,8 @@ export class OrdersController {
   update(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body()
-    body: {
-      customerNote?: string;
-      internalNote?: string;
-    },
+    @Body() dto: UpdateOrderDto,
   ) {
-    return this.service.update(id, user.storeId, body);
+    return this.service.update(id, user.storeId, dto);
   }
 }

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { CategoriesService } from './categories.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
+import { UpdateCategoryDto } from './dto/update-category.dto';
 import {
   CurrentUser,
   JwtPayload,
@@ -42,7 +43,7 @@ export class CategoriesController {
   update(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body() dto: Partial<CreateCategoryDto>,
+    @Body() dto: UpdateCategoryDto,
   ) {
     return this.service.update(id, user.storeId, dto);
   }

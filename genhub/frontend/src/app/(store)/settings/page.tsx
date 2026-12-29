@@ -8,6 +8,7 @@ import { useAuthStore } from '@/lib/stores/auth.store';
 import { isOwner } from '@/lib/permissions';
 import { formatDateTime } from '@/lib/utils/format';
 import { VIETQR_BANKS, type BankSettings } from '@/lib/utils/vietqr';
+import { LoadError } from '@/components/common/LoadError';
 
 interface StoreSettings {
   name: string;
@@ -71,6 +72,8 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [savingStore, setSavingStore] = useState(false);
   const [savingStaff, setSavingStaff] = useState(false);
+  const [togglingStaff, setTogglingStaff] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const owner = isOwner(user);
 
@@ -92,13 +95,14 @@ export default function SettingsPage() {
       setBankAccountName(storeData.settings?.bank?.accountName ?? '');
       setOcrServerUrl(storeData.settings?.ocrServerUrl ?? '');
       setStaff(Array.isArray(staffData) ? staffData : []);
-    } catch {
-      setStoreName(user?.store?.name ?? '');
-      toast.error('Không thể tải cài đặt cửa hàng hoặc danh sách nhân viên.');
+      setLoadError(null);
+    } catch (error) {
+      // Never show the form half-loaded: saving it would erase the stored bank account.
+      setLoadError(error instanceof Error ? error.message : 'Vui lòng thử lại');
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, []);
 
   useEffect(() => {
     if (!owner) return;
@@ -171,6 +175,33 @@ export default function SettingsPage() {
     }
   };
 
+  const handleToggleStaff = async (member: StaffUser) => {
+    if (
+      member.isActive &&
+      !window.confirm(
+        `Khóa tài khoản của "${member.fullName}"? Nhân viên này sẽ bị đăng xuất và không đăng nhập được cho đến khi bạn mở khóa.`,
+      )
+    ) {
+      return;
+    }
+
+    setTogglingStaff(true);
+    try {
+      const updated = await apiFetch<StaffUser>(`/auth/staff/${member.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !member.isActive }),
+      });
+      setStaff((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      toast.success(updated.isActive ? 'Đã mở khóa tài khoản' : 'Đã khóa tài khoản');
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : 'Không thể cập nhật tài khoản nhân viên',
+      );
+    } finally {
+      setTogglingStaff(false);
+    }
+  };
+
   if (!owner) {
     return (
       <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-amber-700">
@@ -185,6 +216,16 @@ export default function SettingsPage() {
         <Loader2 className="mr-2 h-6 w-6 animate-spin" />
         <span>Đang tải...</span>
       </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <LoadError
+        title="Không tải được cài đặt cửa hàng hoặc danh sách nhân viên"
+        message={loadError}
+        onRetry={loadSettings}
+      />
     );
   }
 
@@ -446,6 +487,18 @@ export default function SettingsPage() {
                             ? formatDateTime(member.lastLoginAt)
                             : 'Chưa đăng nhập'}
                         </p>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStaff(member)}
+                          disabled={togglingStaff}
+                          className={`mt-2 rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-60 ${
+                            member.isActive
+                              ? 'border-red-200 text-red-600 hover:bg-red-50'
+                              : 'border-gray-300 text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          {member.isActive ? 'Khóa tài khoản' : 'Mở khóa'}
+                        </button>
                       </div>
                     </div>
                   </div>

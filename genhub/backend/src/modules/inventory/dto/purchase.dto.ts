@@ -1,6 +1,8 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMinSize,
   IsArray,
+  IsInt,
   IsNumber,
   IsOptional,
   IsUUID,
@@ -16,8 +18,8 @@ export class PurchaseItemDto {
   @IsUUID()
   variantId?: string;
 
-  @IsNumber()
-  @Min(1)
+  @IsInt({ message: 'Số lượng nhập phải là số nguyên' })
+  @Min(1, { message: 'Số lượng nhập phải lớn hơn 0' })
   quantity: number;
 
   @IsNumber()
@@ -27,6 +29,7 @@ export class PurchaseItemDto {
 
 export class PurchaseDto {
   @IsArray()
+  @ArrayMinSize(1, { message: 'Phiếu nhập phải có ít nhất 1 sản phẩm' })
   @ValidateNested({ each: true })
   @Type(() => PurchaseItemDto)
   items: PurchaseItemDto[];

@@ -1,11 +1,15 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '@/lib/api';
+import { isOwner } from '@/lib/permissions';
+import { useAuthStore } from '@/lib/stores/auth.store';
 import { formatCurrency, formatDateTime } from '@/lib/utils/format';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { PAYMENT_METHODS } from '@/lib/utils/constants';
 import { toast } from 'sonner';
 import { Loader2, X } from 'lucide-react';
+import { LoadError } from '@/components/common/LoadError';
+import { Pagination } from '@/components/common/Pagination';
 
 const statusTabs = [
   { key: 'all', label: 'Tất cả' },
@@ -64,9 +68,14 @@ interface PaginatedOrders {
 }
 
 export default function OrdersPage() {
+  const user = useAuthStore((s) => s.user);
   const [activeTab, setActiveTab] = useState('all');
+  const [page, setPage] = useState(1);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [meta, setMeta] = useState<PaginatedOrders['meta'] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const latestRequest = useRef(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -75,18 +84,26 @@ export default function OrdersPage() {
   const [internalNote, setInternalNote] = useState('');
 
   const fetchOrders = useCallback(async () => {
+    // Replies can arrive out of order when switching tabs or pages; only the last one counts.
+    const request = ++latestRequest.current;
     setLoading(true);
     try {
-      const params = new URLSearchParams({ page: '1', limit: '50' });
+      const params = new URLSearchParams({ page: String(page), limit: '50' });
       if (activeTab !== 'all') params.set('status', activeTab);
       const res = await apiFetch<PaginatedOrders>(`/orders?${params.toString()}`);
-      setOrders(res.data ?? []);
+      if (request !== latestRequest.current) return;
+      setOrders(res.data);
+      setMeta(res.meta);
+      setLoadError(null);
+      // Cancelling the last order of the last page leaves that page empty.
+      if (res.data.length === 0 && page > 1) setPage(Math.max(1, res.meta.totalPages));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Không thể tải danh sách đơn hàng');
+      if (request !== latestRequest.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Vui lòng thử lại');
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [activeTab]);
+  }, [activeTab, page]);
 
   useEffect(() => {
     fetchOrders();
@@ -172,6 +189,14 @@ export default function OrdersPage() {
     }
   };
 
+  const changeGiven = selectedOrder
+    ? Number(selectedOrder.paidAmount) - Number(selectedOrder.totalAmount)
+    : 0;
+  const canCancel =
+    selectedOrder?.status === 'completed'
+      ? isOwner(user)
+      : selectedOrder?.status !== 'cancelled';
+
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">Đơn hàng</h1>
@@ -180,7 +205,10 @@ export default function OrdersPage() {
         {statusTabs.map((tab) => (
           <button
             key={tab.key}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              setPage(1);
+            }}
             className={`px-4 py-2 rounded-lg text-sm whitespace-nowrap ${
               activeTab === tab.key
                 ? 'bg-gradient-to-r from-[#FF6B35] to-[#FF9046] text-white shadow-md shadow-orange-500/25'
@@ -198,6 +226,12 @@ export default function OrdersPage() {
             <Loader2 className="h-6 w-6 animate-spin mr-2" />
             <span>Đang tải...</span>
           </div>
+        ) : loadError ? (
+          <LoadError
+            title="Không tải được danh sách đơn hàng. Đơn vừa bán có thể đã được lưu, hãy thử lại trước khi bán lại."
+            message={loadError}
+            onRetry={fetchOrders}
+          />
         ) : orders.length === 0 ? (
           <div className="text-center py-16 text-gray-400">
             Không có đơn hàng nào
@@ -245,6 +279,7 @@ export default function OrdersPage() {
             </table>
           </div>
         )}
+        {!loading && !loadError && meta && <Pagination meta={meta} onPageChange={setPage} />}
       </div>
 
       {/* Order Detail Modal */}
@@ -338,6 +373,12 @@ export default function OrdersPage() {
                         <span className="font-medium">{formatCurrency(payment.amount)}</span>
                       </div>
                     ))}
+                    {changeGiven > 0 && (
+                      <div className="flex justify-between text-sm">
+                        <span className="text-gray-500">Tiền thừa</span>
+                        <span className="font-medium">{formatCurrency(changeGiven)}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -380,6 +421,15 @@ export default function OrdersPage() {
               {/* Cancel reason input */}
               {showCancelInput && (
                 <div>
+                  <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    <p>Hủy đơn sẽ cộng số hàng trong đơn trở lại kho.</p>
+                    {selectedOrder.status === 'completed' && (
+                      <p className="mt-1 font-medium">
+                        Hệ thống không tự hoàn tiền: bạn phải tự trả lại{' '}
+                        {formatCurrency(selectedOrder.totalAmount)} cho khách.
+                      </p>
+                    )}
+                  </div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Lý do hủy đơn{' '}
                     {selectedOrder.status === 'completed' ? (
@@ -403,7 +453,7 @@ export default function OrdersPage() {
               )}
 
               {/* Action Buttons */}
-              {selectedOrder.status !== 'cancelled' && (
+              {canCancel && (
                 <div className="flex gap-2 pt-1">
                   {selectedOrder.status === 'pending' && (
                     <button

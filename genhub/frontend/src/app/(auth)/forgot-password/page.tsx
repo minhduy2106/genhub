@@ -31,7 +31,7 @@ export default function ForgotPasswordPage() {
       const json = await res.json();
 
       if (!res.ok) {
-        setError(json.message || 'Có lỗi xảy ra');
+        setError(json.error?.message || 'Có lỗi xảy ra');
         return;
       }
 
@@ -71,7 +71,7 @@ export default function ForgotPasswordPage() {
       const json = await res.json();
 
       if (!res.ok) {
-        setError(json.message || 'Có lỗi xảy ra');
+        setError(json.error?.message || 'Có lỗi xảy ra');
         return;
       }
 

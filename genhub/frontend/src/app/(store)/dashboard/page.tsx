@@ -4,7 +4,7 @@ import { DollarSign, ShoppingCart, Users, AlertTriangle, Loader2 } from 'lucide-
 import { apiFetch } from '@/lib/api';
 import { formatCurrency, formatDate } from '@/lib/utils/format';
 import { StatusBadge } from '@/components/common/StatusBadge';
-import { toast } from 'sonner';
+import { LoadError } from '@/components/common/LoadError';
 
 interface DashboardData {
   revenue: { total: number };
@@ -33,10 +33,18 @@ interface PaginatedOrders {
   meta: { total: number; page: number; limit: number; totalPages: number };
 }
 
+function getFailure(result: PromiseSettledResult<unknown>) {
+  if (result.status === 'fulfilled') return null;
+  return result.reason instanceof Error ? result.reason.message : 'Vui lòng thử lại';
+}
+
 export default function DashboardPage() {
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [dash, setDash] = useState<DashboardData | null>(null);
   const [recentOrders, setRecentOrders] = useState<Order[]>([]);
+  const [dashError, setDashError] = useState<string | null>(null);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const fetchAll = async () => {
@@ -46,25 +54,16 @@ export default function DashboardPage() {
         apiFetch<PaginatedOrders>('/orders?page=1&limit=5'),
       ]);
 
-      if (dashResult.status === 'fulfilled') {
-        setDashboard(dashResult.value);
-      } else {
-        toast.error(
-          dashResult.reason instanceof Error
-            ? dashResult.reason.message
-            : 'Không thể tải dữ liệu tổng quan',
-        );
-      }
-
-      if (ordersResult.status === 'fulfilled') {
-        setRecentOrders(ordersResult.value?.data ?? []);
-      }
-      // Orders failure is non-critical — dashboard still renders without recent orders
-
+      if (dashResult.status === 'fulfilled') setDash(dashResult.value);
+      if (ordersResult.status === 'fulfilled') setRecentOrders(ordersResult.value.data);
+      setDashError(getFailure(dashResult));
+      setOrdersError(getFailure(ordersResult));
       setLoading(false);
     };
     fetchAll();
-  }, []);
+  }, [attempt]);
+
+  const handleRetry = () => setAttempt((n) => n + 1);
 
   if (loading) {
     return (
@@ -75,15 +74,15 @@ export default function DashboardPage() {
     );
   }
 
-  // If dashboard failed to load, show empty state with 0 values
-  const dash: DashboardData = dashboard ?? {
-    revenue: { total: 0 },
-    orders: { total: 0 },
-    newCustomers: { total: 0 },
-    lowStockCount: 0,
-    revenueChart: [],
-    topProducts: [],
-  };
+  if (dashError || !dash) {
+    return (
+      <LoadError
+        title="Không tải được số liệu tổng quan"
+        message={dashError ?? 'Vui lòng thử lại'}
+        onRetry={handleRetry}
+      />
+    );
+  }
 
   const kpis = [
     {
@@ -247,7 +246,13 @@ export default function DashboardPage() {
           <span className="h-4 w-1 rounded-full bg-gradient-to-b from-[#FF6B35] to-[#FF9046]" />
           <h3 className="font-semibold">Đơn hàng gần đây</h3>
         </div>
-        {recentOrders.length === 0 ? (
+        {ordersError ? (
+          <LoadError
+            title="Không tải được đơn hàng gần đây"
+            message={ordersError}
+            onRetry={handleRetry}
+          />
+        ) : recentOrders.length === 0 ? (
           <div className="text-center py-8 text-gray-400 text-sm">Chưa có đơn hàng nào</div>
         ) : (
           <div className="overflow-x-auto">

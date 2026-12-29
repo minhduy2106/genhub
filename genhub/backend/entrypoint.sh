@@ -1,13 +1,28 @@
 #!/bin/sh
 set -e
 
+if [ "${#JWT_SECRET}" -lt 32 ]; then
+  echo "ERROR: JWT_SECRET must be at least 32 characters. Generate one: openssl rand -hex 32"
+  exit 1
+fi
+if [ ! -w uploads ]; then
+  echo "ERROR: the uploads volume is not writable by $(id -un). Fix it once with:"
+  echo "  docker compose run --rm --no-deps --user root --entrypoint chown backend -R node:node /app/uploads"
+  exit 1
+fi
+if [ -z "$SMTP_HOST" ] || [ -z "$SMTP_FROM" ]; then
+  echo "WARNING: SMTP_HOST or SMTP_FROM is empty. Registration and password reset codes cannot be sent."
+elif [ "$SMTP_HOST" = "mailpit" ]; then
+  echo "WARNING: SMTP_HOST=mailpit is a test mailbox. Codes never reach real users."
+fi
+
 echo "Waiting for PostgreSQL..."
 until node -e "
 const net = require(\"net\");
 let host = \"postgres\";
 let port = \"5432\";
 try {
-  const url = new URL(process.env.DATABASE_URL || \"postgresql://genhub:genhub_secret@postgres:5432/genhub\");
+  const url = new URL(process.env.DATABASE_URL);
   host = url.hostname || host;
   port = url.port || port;
 } catch {}

@@ -9,6 +9,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { SuppliersService } from './suppliers.service';
+import { CreateSupplierDto } from './dto/create-supplier.dto';
+import { UpdateSupplierDto } from './dto/update-supplier.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import {
   CurrentUser,
@@ -28,12 +30,8 @@ export class SuppliersController {
 
   @Post()
   @RequirePermissions('suppliers:create')
-  create(
-    @CurrentUser() user: JwtPayload,
-    @Body()
-    body: { name: string; phone?: string; email?: string; address?: string },
-  ) {
-    return this.service.create(user.storeId, body);
+  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateSupplierDto) {
+    return this.service.create(user.storeId, dto);
   }
 
   @Get(':id')
@@ -47,19 +45,9 @@ export class SuppliersController {
   update(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body()
-    body: {
-      name?: string;
-      contactName?: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      taxCode?: string;
-      notes?: string;
-      isActive?: boolean;
-    },
+    @Body() dto: UpdateSupplierDto,
   ) {
-    return this.service.update(id, user.storeId, body);
+    return this.service.update(id, user.storeId, dto);
   }
 
   @Delete(':id')

@@ -9,7 +9,9 @@ import {
   Query,
 } from '@nestjs/common';
 import { CustomersService } from './customers.service';
+import { CreateCustomerDto } from './dto/create-customer.dto';
 import { CustomerQueryDto } from './dto/customer-query.dto';
+import { UpdateCustomerDto } from './dto/update-customer.dto';
 import {
   CurrentUser,
   JwtPayload,
@@ -34,18 +36,8 @@ export class CustomersController {
 
   @Post()
   @RequirePermissions('customers:create')
-  create(
-    @CurrentUser() user: JwtPayload,
-    @Body()
-    body: {
-      fullName: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      code?: string;
-    },
-  ) {
-    return this.service.create(user.storeId, body);
+  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateCustomerDto) {
+    return this.service.create(user.storeId, dto);
   }
 
   @Get(':id')
@@ -65,17 +57,9 @@ export class CustomersController {
   update(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
-    @Body()
-    body: {
-      fullName?: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      notes?: string;
-      isActive?: boolean;
-    },
+    @Body() dto: UpdateCustomerDto,
   ) {
-    return this.service.update(id, user.storeId, body);
+    return this.service.update(id, user.storeId, dto);
   }
 
   @Delete(':id')

@@ -3,8 +3,6 @@
 import { useState } from 'react';
 import { Printer, Share2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { bankShortName, type BankSettings } from '@/lib/utils/vietqr';
-import { generateVietQRDataUrl, useVietQRDataUrl } from '@/lib/utils/use-vietqr';
 import { renderReceiptToBlob } from '@/lib/utils/receipt-image';
 
 export interface ReceiptItem {
@@ -32,7 +30,8 @@ export interface ReceiptData {
   customerName?: string | null;
   customerPhone?: string | null;
   storeName?: string;
-  bank?: BankSettings | null;
+  storeAddress?: string | null;
+  storePhone?: string | null;
   invoiceFooter?: string;
 }
 
@@ -63,109 +62,58 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function transferAmount(data: ReceiptData): number {
-  return data.payments
-    .filter((p) => p.method === 'bank_transfer')
-    .reduce((sum, p) => sum + p.amount, 0);
-}
-
-function buildPrintHTML(data: ReceiptData, qrDataUrl: string | null): string {
+function buildPrintHTML(data: ReceiptData): string {
   const store = data.storeName ?? 'TINHUB POS';
   const footer = data.invoiceFooter?.trim() || 'Cảm ơn quý khách! Hẹn gặp lại.';
 
-  const qrBlock =
-    qrDataUrl && data.bank
-      ? `<hr class="sep"/>
-<div style="text-align:center;">
-  <div style="font-size:11px;color:#555;margin-bottom:4px;">QUÉT MÃ ĐỂ CHUYỂN KHOẢN</div>
-  <img src="${qrDataUrl}" alt="VietQR" style="width:38mm;height:38mm;"/>
-  <div style="font-size:11px;margin-top:2px;">
-    <div style="font-weight:600;">${esc(data.bank.accountName)}</div>
-    <div>${esc(bankShortName(data.bank.bin))} • ${esc(data.bank.accountNumber)}</div>
-  </div>
-</div>`
-      : '';
+  const row = (label: string, value: string) =>
+    `<div class="row"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
 
   const items = data.items
     .map(
       (it, i) => `
-      <tr>
-        <td style="padding:4px 0;vertical-align:top;">${i + 1}</td>
-        <td style="padding:4px 6px;vertical-align:top;">${esc(it.name)}</td>
-        <td style="padding:4px 0;text-align:center;vertical-align:top;">${it.quantity}</td>
-        <td style="padding:4px 0;text-align:right;vertical-align:top;">${fmtVND(it.unitPrice)}</td>
-        <td style="padding:4px 0;text-align:right;vertical-align:top;font-weight:600;">${fmtVND(it.lineTotal)}</td>
-      </tr>`,
+      <div class="item">
+        <div class="row"><span>${i + 1}. ${esc(it.name)}</span><b>${fmtVND(it.lineTotal)}</b></div>
+        <div class="muted">${it.quantity} × ${fmtVND(it.unitPrice)}</div>
+      </div>`,
     )
     .join('');
 
-  const discount =
-    data.discountAmount > 0
-      ? `<tr><td colspan="4">Giảm giá</td><td style="text-align:right;color:#dc2626;">-${fmtVND(data.discountAmount)}</td></tr>`
-      : '';
-
-  const payments = data.payments
-    .map((p) => `<div style="display:flex;justify-content:space-between;"><span>${esc(paymentLabel(p.method))}</span><span>${fmtVND(p.amount)}</span></div>`)
-    .join('');
-
-  const change =
-    data.changeAmount > 0
-      ? `<div style="display:flex;justify-content:space-between;font-weight:600;"><span>Tiền thừa</span><span>${fmtVND(data.changeAmount)}</span></div>`
-      : '';
-
-  const customer = [
-    data.customerName ? `<div style="display:flex;justify-content:space-between;"><span>Khách hàng</span><span style="font-weight:500;">${esc(data.customerName)}</span></div>` : '',
-    data.customerPhone ? `<div style="display:flex;justify-content:space-between;"><span>SĐT</span><span>${esc(data.customerPhone)}</span></div>` : '',
-  ].filter(Boolean).join('');
-
+  // Không đặt bề rộng cố định: giấy 58mm sẽ bị cắt mất phần bên phải
   return `<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"/><title>Hóa đơn ${esc(data.orderCode)}</title>
 <style>
+@page{margin:0}
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;font-size:13px;width:80mm;margin:0 auto;padding:10px 8px 16px;color:#111;background:#fff;line-height:1.5}
-.header{text-align:center;margin-bottom:8px}
-.store-name{font-size:18px;font-weight:700;letter-spacing:0.5px}
-.subtitle{font-size:11px;color:#666;margin-top:2px}
+body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;font-size:12px;width:100%;max-width:80mm;margin:0 auto;padding:3mm;color:#111;background:#fff;line-height:1.5;overflow-wrap:anywhere}
+.header,.footer{text-align:center}
+.store-name{font-size:18px;font-weight:700}
+.muted,.footer{font-size:11px;color:#555}
 .sep{border:none;border-top:1px dashed #999;margin:8px 0}
-.info{font-size:12px}
-.info div{display:flex;justify-content:space-between;padding:2px 0}
-.info .label{color:#666}
-table{width:100%;border-collapse:collapse;font-size:12px}
-thead th{text-align:left;padding:4px 0;border-bottom:1px solid #ccc;font-weight:600;font-size:11px;color:#555}
-thead th:last-child,thead th:nth-child(4){text-align:right}
-thead th:nth-child(3){text-align:center}
-.totals div{display:flex;justify-content:space-between;padding:2px 0;font-size:12px}
-.grand-total{font-size:16px;font-weight:700;border-top:2px solid #111;padding-top:6px;margin-top:4px;display:flex;justify-content:space-between}
-.payments div{display:flex;justify-content:space-between;padding:2px 0;font-size:12px}
-.footer{text-align:center;color:#888;font-size:11px;margin-top:10px}
-@media print{body{width:80mm;margin:0;padding:8px 6px 12px}}
+.row{display:flex;justify-content:space-between;gap:8px;padding:1px 0}
+.row>:last-child{text-align:right;flex-shrink:0;max-width:65%}
+.item{padding:2px 0;break-inside:avoid}
+.grand-total{font-size:16px;font-weight:700;border-top:2px solid #111;padding-top:6px;margin-top:4px}
 </style></head><body>
 <div class="header">
   <div class="store-name">${esc(store)}</div>
-  <div class="subtitle">HÓA ĐƠN BÁN HÀNG</div>
+  ${data.storeAddress ? `<div class="muted">${esc(data.storeAddress)}</div>` : ''}
+  ${data.storePhone ? `<div class="muted">ĐT: ${esc(data.storePhone)}</div>` : ''}
+  <div class="muted">HÓA ĐƠN BÁN HÀNG</div>
 </div>
 <hr class="sep"/>
-<div class="info">
-  <div><span class="label">Mã đơn:</span><span style="font-weight:600">${esc(data.orderCode)}</span></div>
-  <div><span class="label">Ngày:</span><span>${fmtDate(data.createdAt)}</span></div>
-  ${customer}
-</div>
+${row('Mã đơn', data.orderCode)}
+${row('Ngày', fmtDate(data.createdAt))}
+${data.customerName ? row('Khách hàng', data.customerName) : ''}
+${data.customerPhone ? row('SĐT', data.customerPhone) : ''}
 <hr class="sep"/>
-<table>
-  <thead><tr><th>#</th><th>Sản phẩm</th><th>SL</th><th>Đơn giá</th><th>T.Tiền</th></tr></thead>
-  <tbody>${items}</tbody>
-</table>
+${items}
 <hr class="sep"/>
-<div class="totals">
-  <div><span>Tạm tính</span><span>${fmtVND(data.subtotal)}</span></div>
-  ${discount}
-</div>
-<div class="grand-total"><span>TỔNG CỘNG</span><span>${fmtVND(data.totalAmount)}</span></div>
+${row('Tạm tính', fmtVND(data.subtotal))}
+${data.discountAmount > 0 ? row('Giảm giá', `-${fmtVND(data.discountAmount)}`) : ''}
+<div class="row grand-total"><span>TỔNG CỘNG</span><span>${fmtVND(data.totalAmount)}</span></div>
 <hr class="sep"/>
-<div class="payments">
-  ${payments}
-  ${change}
-</div>
-${qrBlock}
+${data.payments.map((p) => row(paymentLabel(p.method), fmtVND(p.amount))).join('')}
+${data.changeAmount > 0 ? row('Tiền thừa', fmtVND(data.changeAmount)) : ''}
 <hr class="sep"/>
 <div class="footer">${esc(footer)}</div>
 </body></html>`;
@@ -173,33 +121,19 @@ ${qrBlock}
 
 interface ReceiptProps {
   data: ReceiptData;
-  onNewOrder: () => void;
   onClose: () => void;
 }
 
-export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
+export default function Receipt({ data, onClose }: ReceiptProps) {
   const storeName = data.storeName ?? 'TINHUB POS';
   const [exporting, setExporting] = useState(false);
-  const bankAmount = transferAmount(data);
-  const qrParams =
-    data.bank && bankAmount > 0
-      ? {
-          bankBin: data.bank.bin,
-          accountNumber: data.bank.accountNumber,
-          amount: bankAmount,
-          memo: data.orderCode,
-        }
-      : null;
-  const qrDataUrl = useVietQRDataUrl(qrParams);
 
   // Xuất hóa đơn thành ảnh: chia sẻ thẳng (Zalo/Messenger) trên điện thoại,
   // hoặc tải file trên máy tính. Ổn định hơn window.print() trên mobile.
   const handleShareImage = async () => {
     setExporting(true);
     try {
-      const printQr =
-        qrDataUrl ?? (qrParams ? await generateVietQRDataUrl(qrParams) : null);
-      const blob = await renderReceiptToBlob(data, printQr);
+      const blob = await renderReceiptToBlob(data);
       const file = new File([blob], `hoa-don-${data.orderCode}.png`, {
         type: 'image/png',
       });
@@ -234,11 +168,8 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
     }
   };
 
-  const handlePrint = async () => {
-    // Bấm In trước khi hook kịp render QR → tạo QR ngay để bản in không thiếu mã
-    const printQr =
-      qrDataUrl ?? (qrParams ? await generateVietQRDataUrl(qrParams) : null);
-    const html = buildPrintHTML(data, printQr);
+  const handlePrint = () => {
+    const html = buildPrintHTML(data);
     const existing = document.getElementById('receipt-print-frame');
     if (existing) existing.remove();
 
@@ -265,9 +196,9 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
 
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl w-full max-w-sm max-h-[90vh] overflow-y-auto shadow-2xl">
+      <div onClick={(e) => e.stopPropagation()} className="flex max-h-full w-full max-w-sm flex-col rounded-2xl bg-white shadow-2xl">
         {/* Receipt preview */}
-        <div className="p-5 space-y-3">
+        <div className="overflow-y-auto p-5 space-y-3">
           <div className="rounded-xl border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
             Đơn hàng đã được tạo thành công.
           </div>
@@ -275,6 +206,8 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
           {/* Header */}
           <div className="text-center">
             <h2 className="text-lg font-bold tracking-wide">{storeName}</h2>
+            {data.storeAddress && <p className="text-xs text-gray-500">{data.storeAddress}</p>}
+            {data.storePhone && <p className="text-xs text-gray-500">ĐT: {data.storePhone}</p>}
             <p className="text-xs text-gray-400 mt-0.5">HÓA ĐƠN BÁN HÀNG</p>
           </div>
 
@@ -360,21 +293,6 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
             )}
           </div>
 
-          {qrDataUrl && data.bank && (
-            <>
-              <div className="border-t border-dashed border-gray-300" />
-              <div className="flex flex-col items-center gap-1 text-center">
-                <p className="text-xs font-medium text-gray-500">QUÉT MÃ ĐỂ CHUYỂN KHOẢN</p>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={qrDataUrl} alt="Mã QR chuyển khoản VietQR" className="h-36 w-36" />
-                <p className="text-xs font-semibold">{data.bank.accountName}</p>
-                <p className="text-xs text-gray-500">
-                  {bankShortName(data.bank.bin)} • {data.bank.accountNumber}
-                </p>
-              </div>
-            </>
-          )}
-
           <div className="border-t border-dashed border-gray-300" />
 
           <p className="text-center text-xs text-gray-400">
@@ -383,7 +301,7 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
         </div>
 
         {/* Action buttons */}
-        <div className="p-4 border-t space-y-2">
+        <div className="shrink-0 p-4 border-t space-y-2">
           <button
             onClick={handleShareImage}
             disabled={exporting}
@@ -405,7 +323,7 @@ export default function Receipt({ data, onNewOrder, onClose }: ReceiptProps) {
               In
             </button>
             <button
-              onClick={onNewOrder}
+              onClick={onClose}
               className="flex-1 py-2.5 border border-[#FF6B35] text-[#FF6B35] rounded-xl font-medium hover:bg-orange-50 transition-colors text-sm"
             >
               Đơn mới

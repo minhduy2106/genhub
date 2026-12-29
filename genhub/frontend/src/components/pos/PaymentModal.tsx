@@ -18,7 +18,10 @@ interface PaymentModalProps {
   onConfirm: (payments: PaymentEntry[]) => void;
   onCancel: () => void;
   isLoading?: boolean;
+  offline?: boolean;
+  /** undefined: chưa tải được cài đặt cửa hàng; null: cửa hàng chưa cấu hình */
   bank?: BankSettings | null;
+  onRetryBank: () => void;
   qrMemo?: string;
 }
 
@@ -28,7 +31,7 @@ const METHOD_OPTIONS: { key: PaymentMethod; label: string; icon: typeof Banknote
   { key: 'bank_transfer', label: 'Chuyển khoản', icon: Building2 },
 ];
 
-export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoading, bank, qrMemo }: PaymentModalProps) {
+export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoading, offline, bank, onRetryBank, qrMemo }: PaymentModalProps) {
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod>('cash');
   const [cashReceived, setCashReceived] = useState<string>(totalAmount.toString());
   const [splitMode, setSplitMode] = useState(false);
@@ -36,13 +39,18 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
   const [splitMethod, setSplitMethod] = useState<PaymentMethod>('cash');
   const [splitAmount, setSplitAmount] = useState<string>('');
 
-  const showTransferQR = !splitMode && selectedMethod === 'bank_transfer' && !!bank;
+  const splitTransfer = splitPayments
+    .filter((p) => p.method === 'bank_transfer')
+    .reduce((s, p) => s + p.amount, 0);
+  const transferAmount = splitMode
+    ? splitTransfer
+    : selectedMethod === 'bank_transfer' ? totalAmount : 0;
   const qrDataUrl = useVietQRDataUrl(
-    showTransferQR && bank
+    transferAmount > 0 && bank
       ? {
           bankBin: bank.bin,
           accountNumber: bank.accountNumber,
-          amount: totalAmount,
+          amount: transferAmount,
           memo: qrMemo,
         }
       : null,
@@ -77,22 +85,26 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
     }
   };
 
+  const handleClose = () => {
+    if (!isLoading) onCancel();
+  };
+
   const quickCashAmounts = [totalAmount, ...([50000, 100000, 200000, 500000].filter((v) => v > totalAmount))];
   // Deduplicate
   const uniqueQuickAmounts = [...new Set(quickCashAmounts)];
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={onCancel}>
-      <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={handleClose}>
+      <div onClick={(e) => e.stopPropagation()} className="flex max-h-full w-full max-w-lg flex-col rounded-xl bg-white">
         {/* Header */}
-        <div className="p-4 border-b flex items-center justify-between">
+        <div className="shrink-0 p-4 border-b flex items-center justify-between">
           <h2 className="text-lg font-bold">Thanh toán</h2>
-          <button onClick={onCancel} className="p-1 hover:bg-gray-100 rounded">
+          <button onClick={handleClose} aria-label="Đóng" className="p-1 hover:bg-gray-100 rounded">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
+        <div className="overflow-y-auto p-4 space-y-4">
           {/* Total */}
           <div className="text-center py-3 bg-gray-50 rounded-xl">
             <p className="text-sm text-gray-500">Tổng tiền</p>
@@ -145,6 +157,7 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
                       type="number"
                       value={cashReceived}
                       onChange={(e) => setCashReceived(e.target.value)}
+                      onFocus={(e) => e.target.select()}
                       className="w-full px-4 py-3 border rounded-xl text-lg font-medium focus:ring-2 focus:ring-[#FF6B35]/50 focus:outline-none"
                       min={0}
                     />
@@ -167,36 +180,6 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
                     <span className="text-lg font-bold text-green-600">{formatCurrency(changeAmount)}</span>
                   </div>
                 </div>
-              )}
-
-              {/* Bank transfer QR */}
-              {selectedMethod === 'bank_transfer' && (
-                bank ? (
-                  <div className="flex flex-col items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
-                    {qrDataUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={qrDataUrl} alt="Mã QR chuyển khoản VietQR" className="h-52 w-52 rounded-lg bg-white p-2" />
-                    ) : (
-                      <div className="flex h-52 w-52 items-center justify-center text-sm text-gray-400">
-                        Đang tạo mã QR...
-                      </div>
-                    )}
-                    <div className="text-center text-sm">
-                      <p className="font-semibold">{bank.accountName || 'Chưa có tên chủ TK'}</p>
-                      <p className="text-gray-600">
-                        {bankShortName(bank.bin)} • {bank.accountNumber}
-                      </p>
-                      <p className="mt-1 font-bold text-[#FF6B35]">{formatCurrency(totalAmount)}</p>
-                    </div>
-                    <p className="text-xs text-gray-400">
-                      Khách quét bằng app ngân hàng bất kỳ (Napas 247)
-                    </p>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700">
-                    Chưa cấu hình tài khoản nhận chuyển khoản. Vào Cài đặt → Tài khoản nhận chuyển khoản (VietQR) để hiện mã QR.
-                  </div>
-                )
               )}
             </>
           ) : (
@@ -252,10 +235,51 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
               )}
             </div>
           )}
+
+          {/* QR chuyển khoản: khách phải quét trước khi xác nhận */}
+          {transferAmount > 0 && (
+            bank ? (
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                {qrDataUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={qrDataUrl}
+                    alt="Mã QR chuyển khoản VietQR"
+                    // Màn hình điện thoại thấp: không cuộn thì phần dưới của mã bị che, khách không quét được
+                    onLoad={(e) => e.currentTarget.scrollIntoView({ block: 'center' })}
+                    className="h-52 w-52 rounded-lg bg-white p-2"
+                  />
+                ) : (
+                  <div className="flex h-52 w-52 items-center justify-center text-sm text-gray-400">
+                    Đang tạo mã QR...
+                  </div>
+                )}
+                <div className="text-center text-sm">
+                  <p className="font-semibold">{bank.accountName || 'Chưa có tên chủ TK'}</p>
+                  <p className="text-gray-600">
+                    {bankShortName(bank.bin)} • {bank.accountNumber}
+                  </p>
+                  <p className="mt-1 font-bold text-[#FF6B35]">{formatCurrency(transferAmount)}</p>
+                </div>
+                <p className="text-xs text-gray-400">
+                  Khách quét bằng app ngân hàng bất kỳ (Napas 247)
+                </p>
+              </div>
+            ) : bank === null ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700">
+                Chưa cấu hình tài khoản nhận chuyển khoản. Vào Cài đặt → Tài khoản nhận chuyển khoản (VietQR) để hiện mã QR.
+              </div>
+            ) : (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                Không tải được tài khoản nhận chuyển khoản nên chưa hiện được mã QR.{' '}
+                <button onClick={onRetryBank} className="font-semibold underline">Thử lại</button>
+              </div>
+            )
+          )}
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t flex gap-3">
+        <div className="shrink-0 p-4 border-t flex gap-3">
           <button
             onClick={onCancel}
             disabled={isLoading}
@@ -265,10 +289,10 @@ export default function PaymentModal({ totalAmount, onConfirm, onCancel, isLoadi
           </button>
           <button
             onClick={handleConfirm}
-            disabled={isLoading || (!splitMode && !isValid) || (splitMode && splitPaid < totalAmount)}
+            disabled={isLoading || offline || (!splitMode && !isValid) || (splitMode && splitPaid < totalAmount)}
             className="flex-1 py-3 bg-gradient-to-r from-[#FF6B35] to-[#FF9046] text-white shadow-md shadow-orange-500/25 rounded-xl font-bold hover:from-[#F0561D] hover:to-[#FF813A] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
-            {isLoading ? 'Đang xử lý...' : 'Xác nhận thanh toán'}
+            {isLoading ? 'Đang xử lý...' : offline ? 'Mất kết nối mạng' : 'Xác nhận thanh toán'}
           </button>
         </div>
       </div>

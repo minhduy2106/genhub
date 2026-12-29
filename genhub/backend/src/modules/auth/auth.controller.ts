@@ -1,4 +1,15 @@
-import { Controller, Post, Body, Get, Patch, Req, Res } from '@nestjs/common';
+import {
+  Controller,
+  Post,
+  Body,
+  Get,
+  Param,
+  Patch,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -8,6 +19,9 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { CreateStaffDto } from './dto/create-staff.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { UpdateStaffDto } from './dto/update-staff.dto';
+import { UpdateStoreDto } from './dto/update-store.dto';
+import { RegistrationOpenGuard } from './registration-open.guard';
 import { Public } from '../../common/decorators/public.decorator';
 import {
   CurrentUser,
@@ -18,6 +32,7 @@ import type { Request, Response } from 'express';
 const REFRESH_COOKIE_NAME = 'refreshToken';
 const LEGACY_ACCESS_COOKIE_NAME = 'accessToken';
 const REFRESH_COOKIE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+const STRICT_LIMIT = { default: { ttl: 60000, limit: 10 } };
 
 function getCookieValue(cookieHeader: string | undefined, name: string) {
   if (!cookieHeader) return null;
@@ -52,12 +67,16 @@ export class AuthController {
   constructor(private authService: AuthService) {}
 
   @Public()
+  @UseGuards(RegistrationOpenGuard)
+  @Throttle(STRICT_LIMIT)
   @Post('register/send-code')
   sendRegisterVerificationCode(@Body() dto: SendRegisterVerificationDto) {
     return this.authService.sendRegisterVerificationCode(dto.email);
   }
 
   @Public()
+  @UseGuards(RegistrationOpenGuard)
+  @Throttle(STRICT_LIMIT)
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
@@ -69,6 +88,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(STRICT_LIMIT)
   @Post('login')
   async login(
     @Body() dto: LoginDto,
@@ -80,12 +100,14 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle(STRICT_LIMIT)
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto.email);
   }
 
   @Public()
+  @Throttle(STRICT_LIMIT)
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto.email, dto.code, dto.newPassword);
@@ -139,7 +161,17 @@ export class AuthController {
     return this.authService.createStaff(user, dto);
   }
 
+  @Patch('staff/:id')
+  updateStaff(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() dto: UpdateStaffDto,
+  ) {
+    return this.authService.setStaffActive(user, id, dto.isActive);
+  }
+
   @Post('change-password')
+  @Throttle(STRICT_LIMIT)
   changePassword(
     @CurrentUser() user: JwtPayload,
     @Body() dto: ChangePasswordDto,
@@ -152,16 +184,7 @@ export class AuthController {
   }
 
   @Patch('store')
-  updateStore(
-    @CurrentUser() user: JwtPayload,
-    @Body()
-    body: {
-      name?: string;
-      phone?: string;
-      address?: string;
-      settings?: Record<string, unknown>;
-    },
-  ) {
-    return this.authService.updateStore(user, body);
+  updateStore(@CurrentUser() user: JwtPayload, @Body() dto: UpdateStoreDto) {
+    return this.authService.updateStore(user, dto);
   }
 }

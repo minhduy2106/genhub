@@ -1,4 +1,4 @@
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 
 WORKDIR /app
 
@@ -18,7 +18,7 @@ FROM prisma AS build
 COPY . .
 RUN npm run build
 # Compile optional demo seed to JS
-RUN npx tsc --project prisma/tsconfig.seed.json || true
+RUN npx tsc --project prisma/tsconfig.seed.json
 
 # Production
 FROM base AS runner
@@ -32,7 +32,10 @@ COPY --from=build /app/prisma.config.ts ./
 COPY --from=build /app/tsconfig.json ./
 COPY --from=build /app/entrypoint.sh ./
 
-RUN chmod +x entrypoint.sh
+# A new uploads volume copies the owner of this folder.
+RUN chmod +x entrypoint.sh && mkdir uploads && chown node:node uploads
+
+USER node
 
 EXPOSE 4000
 

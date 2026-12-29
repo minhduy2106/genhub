@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
+import { UpdateCategoryDto } from './dto/update-category.dto';
 import { createSlug } from '../../common/utils/slug.util';
 
 @Injectable()
@@ -59,7 +60,7 @@ export class CategoriesService {
     return cat;
   }
 
-  async update(id: string, storeId: string, dto: Partial<CreateCategoryDto>) {
+  async update(id: string, storeId: string, dto: UpdateCategoryDto) {
     await this.findOne(id, storeId);
 
     const nextName = dto.name?.trim();
@@ -77,8 +78,8 @@ export class CategoriesService {
         ...(nextName && { name: nextName }),
         ...(dto.parentId !== undefined && { parentId: dto.parentId || null }),
         ...(dto.imageUrl !== undefined && { imageUrl: dto.imageUrl?.trim() || null }),
-        ...(dto.sortOrder !== undefined && { sortOrder: dto.sortOrder }),
-        ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        sortOrder: dto.sortOrder ?? undefined,
+        isActive: dto.isActive ?? undefined,
       },
     });
   }

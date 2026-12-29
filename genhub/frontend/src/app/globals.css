@@ -175,17 +175,13 @@ body {
   }
 }
 
-/* Hiệu ứng xuất hiện nhẹ cho nội dung trang */
-@keyframes tinhub-fade-up {
+/* Hiệu ứng xuất hiện nhẹ cho nội dung trang. Không dùng transform hay giữ trạng thái cuối
+   (fill-mode): cả hai làm hộp thoại position: fixed bên trong bị lệch hoặc nằm dưới thanh menu */
+@keyframes tinhub-fade-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
-.animate-fade-up {
-  animation: tinhub-fade-up 0.3s ease-out both;
+.animate-fade-in-page {
+  animation: tinhub-fade-in 0.3s ease-out;
 }

@@ -1,14 +1,24 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: genhub
       POSTGRES_USER: genhub
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-genhub_secret}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 32)}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "${POSTGRES_BIND_ADDR:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    shm_size: 256mb
+    mem_limit: 1g
+    logging: *logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U genhub -d genhub"]
       interval: 5s
@@ -17,19 +27,27 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "${REDIS_BIND_ADDR:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+    mem_limit: 128m
+    logging: *logging
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  # Hộp thư giả để thử nghiệm: mail không đến được người nhận thật.
+  # Bật: đặt SMTP_HOST=mailpit, SMTP_PORT=1025 rồi docker compose --profile mail-test up -d
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.35.1
+    profiles: ["mail-test"]
     ports:
       - "${MAILPIT_BIND_ADDR:-127.0.0.1}:${MAILPIT_WEB_PORT:-8025}:8025"
     restart: unless-stopped
+    mem_limit: 128m
+    logging: *logging
 
   backend:
     build:
@@ -39,22 +57,25 @@ services:
       - "${BACKEND_BIND_ADDR:-127.0.0.1}:${BACKEND_PORT:-4000}:4000"
     environment:
       NODE_ENV: production
+      # Fixed UTC+7 for Vietnamese business dates, including the Unix epoch.
+      TZ: Etc/GMT-7
       HOST: ${BACKEND_HOST:-0.0.0.0}
       PORT: "4000"
       BACKEND_PUBLIC_URL: ${BACKEND_PUBLIC_URL:-}
-      DATABASE_URL: postgresql://genhub:${POSTGRES_PASSWORD:-genhub_secret}@postgres:5432/genhub
+      DATABASE_URL: postgresql://genhub:${POSTGRES_PASSWORD}@postgres:5432/genhub
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env and use at least 32 characters}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (openssl rand -hex 32)}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       OCR_SERVER_URL: ${OCR_SERVER_URL:-}
       ENABLE_DEMO_SEED: ${ENABLE_DEMO_SEED:-false}
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
-      SMTP_FROM: ${SMTP_FROM:-no-reply@genhub.local}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - backend_uploads:/app/uploads
     depends_on:
@@ -62,21 +83,29 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      mailpit:
-        condition: service_started
     restart: unless-stopped
+    mem_limit: 768m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
 
+  # Địa chỉ backend (http://backend:4000) được ghi cứng lúc build trong next.config.ts.
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
-      - "${FRONTEND_BIND_ADDR:-0.0.0.0}:${FRONTEND_PORT:-3000}:3000"
-    environment:
-      BACKEND_INTERNAL_URL: http://backend:4000
+      - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-3000}:3000"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
+    mem_limit: 512m
+    logging: *logging
 
 volumes:
   postgres_data:

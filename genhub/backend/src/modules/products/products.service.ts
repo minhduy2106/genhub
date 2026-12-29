@@ -1,19 +1,22 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CreateProductDto } from './dto/create-product.dto';
+import { CreateProductDto, CreateVariantDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
 import { ProductQueryDto } from './dto/product-query.dto';
 import { createSlug } from '../../common/utils/slug.util';
+import { lockStore } from '../../common/utils/lock-store.util';
 import { paginate } from '../../common/dto/pagination.dto';
 import {
   extractProductCandidates,
   groupBoxesIntoLines,
   type OcrBox,
 } from './ocr-parse.util';
-import { Prisma } from '@prisma/client';
+import { Inventory, Prisma } from '@prisma/client';
 import { mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 
@@ -25,6 +28,11 @@ type CategoryLookupClient = {
     }) => Promise<{ id: string; storeId: string } | null>;
   };
 };
+
+// PostgreSQL trả dòng vừa sửa về cuối, nên phải xếp để thứ tự size không đổi sau mỗi lần sửa
+const VARIANTS_IN_ORDER = {
+  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+} satisfies Prisma.Product$variantsArgs;
 
 @Injectable()
 export class ProductsService {
@@ -134,32 +142,38 @@ export class ProductsService {
     const where: Prisma.ProductWhereInput = {
       storeId,
       deletedAt: null,
-      ...(query.search && {
-        OR: [
-          { name: { contains: query.search, mode: 'insensitive' } },
-          { sku: { contains: query.search, mode: 'insensitive' } },
-          { barcode: { contains: query.search, mode: 'insensitive' } },
-        ],
-      }),
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.status && { status: query.status }),
     };
+    const skip = (query.page - 1) * query.limit;
+    const matchedIds = query.search
+      ? await this.findMatchingIds(
+          storeId,
+          query.search,
+          Prisma.sql`${query.categoryId ? Prisma.sql`AND p."categoryId" = ${query.categoryId}` : Prisma.empty}
+            ${query.status ? Prisma.sql`AND p.status = ${query.status}` : Prisma.empty}`,
+        )
+      : null;
+    const pageIds = matchedIds?.slice(skip, skip + query.limit);
 
     const [rawData, total] = await Promise.all([
       this.prisma.product.findMany({
-        where,
+        where: pageIds ? { ...where, id: { in: pageIds } } : where,
         include: {
           category: true,
-          variants: true,
-          images: { orderBy: { sortOrder: 'asc' }, take: 1 },
+          variants: VARIANTS_IN_ORDER,
+          images: { orderBy: { sortOrder: 'desc' }, take: 1 },
           inventory: true,
         },
-        skip: (query.page - 1) * query.limit,
+        skip: pageIds ? 0 : skip,
         take: query.limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       }),
-      this.prisma.product.count({ where }),
+      matchedIds ? matchedIds.length : this.prisma.product.count({ where }),
     ]);
+    if (pageIds) {
+      rawData.sort((a, b) => pageIds.indexOf(a.id) - pageIds.indexOf(b.id));
+    }
 
     const data = rawData.map((product) => this.withPublicAssetUrl(product));
 
@@ -196,7 +210,7 @@ export class ProductsService {
 
       // Tạo inventory cho sản phẩm không có biến thể
       if (!dto.hasVariants) {
-        await tx.inventory.create({
+        const inventory = await tx.inventory.create({
           data: {
             storeId,
             productId: product.id,
@@ -204,38 +218,26 @@ export class ProductsService {
             lowStockAlert: dto.lowStockAlert ?? 5,
           },
         });
+        await this.logOpeningStock(tx, inventory, userId);
       }
 
       // Tạo variants nếu có
       if (dto.variants?.length) {
         for (const v of dto.variants) {
-          const variant = await tx.productVariant.create({
-            data: {
-              productId: product.id,
-              storeId,
-              name: v.name,
-              sku: v.sku,
-              barcode: v.barcode,
-              price: v.price,
-              costPrice: v.costPrice,
-              attributes: v.attributes ?? {},
-            },
-          });
-          await tx.inventory.create({
-            data: {
-              storeId,
-              productId: product.id,
-              variantId: variant.id,
-              quantity: v.initialQuantity ?? 0,
-              lowStockAlert: dto.lowStockAlert ?? 5,
-            },
-          });
+          await this.createVariant(
+            tx,
+            product.id,
+            storeId,
+            userId,
+            v,
+            dto.lowStockAlert,
+          );
         }
       }
 
       const created = await tx.product.findUnique({
         where: { id: product.id },
-        include: { variants: true, inventory: true, images: true },
+        include: { variants: VARIANTS_IN_ORDER, inventory: true, images: true },
       });
 
       return created ? this.withPublicAssetUrl(created) : created;
@@ -247,8 +249,8 @@ export class ProductsService {
       where: { id, storeId, deletedAt: null },
       include: {
         category: true,
-        variants: true,
-        images: { orderBy: { sortOrder: 'asc' } },
+        variants: VARIANTS_IN_ORDER,
+        images: { orderBy: { sortOrder: 'desc' } },
         inventory: true,
       },
     });
@@ -256,67 +258,278 @@ export class ProductsService {
     return this.withPublicAssetUrl(product);
   }
 
-  async update(id: string, storeId: string, dto: Partial<CreateProductDto>) {
+  async update(
+    id: string,
+    storeId: string,
+    userId: string,
+    dto: UpdateProductDto,
+  ) {
     await this.findOne(id, storeId);
-    const {
-      variants: _variants,
-      initialQuantity: _initialQuantity,
-      lowStockAlert: _lowStockAlert,
-      categoryId,
-      attributes,
-      ...rest
-    } = dto;
-    await this.ensureCategoryBelongsToStore(this.prisma, storeId, categoryId);
+    await this.ensureCategoryBelongsToStore(
+      this.prisma,
+      storeId,
+      dto.categoryId,
+    );
+    const variants = dto.variants ?? [];
+    const newVariants = variants.filter((v) => !v.id);
 
-    return this.prisma.product.update({
-      where: { id },
+    return this.prisma.$transaction(async (tx) => {
+      await lockStore(tx, storeId);
+      // Tồn kho trước, sản phẩm sau: cùng thứ tự khóa với bán hàng và nhập kho
+      if (newVariants.length) {
+        await this.clearStockBeforeFirstVariants(
+          tx,
+          id,
+          storeId,
+          userId,
+          newVariants.reduce((sum, v) => sum + (v.initialQuantity ?? 0), 0),
+        );
+      }
+
+      await tx.product.update({
+        where: { id },
+        data: {
+          categoryId: dto.categoryId,
+          name: dto.name,
+          description: dto.description,
+          sku: dto.sku,
+          barcode: dto.barcode,
+          unit: dto.unit,
+          hasVariants: newVariants.length ? true : undefined,
+          price: dto.price,
+          costPrice: dto.costPrice,
+          comparePrice: dto.comparePrice,
+          status: dto.status ?? undefined,
+          isPosVisible: dto.isPosVisible ?? undefined,
+          tags: dto.tags ?? undefined,
+          attributes: (dto.attributes ?? undefined) as
+            | Prisma.InputJsonValue
+            | undefined,
+        },
+      });
+
+      for (const v of variants) {
+        if (v.id) {
+          const updated = await tx.productVariant.updateMany({
+            where: { id: v.id, productId: id, storeId },
+            data: {
+              name: v.name,
+              sku: v.sku,
+              barcode: v.barcode,
+              price: v.price,
+              costPrice: v.costPrice,
+              attributes: v.attributes ?? undefined,
+            },
+          });
+          if (updated.count === 0) {
+            throw new BadRequestException(
+              `Phân loại "${v.name}" không thuộc sản phẩm này`,
+            );
+          }
+          continue;
+        }
+
+        // Gửi lại cùng một form (mạng chậm) không được nhân đôi phân loại và tồn kho
+        if (
+          await tx.productVariant.count({
+            where: { productId: id, name: v.name },
+          })
+        ) {
+          throw new ConflictException(`Sản phẩm đã có phân loại "${v.name}"`);
+        }
+        await this.createVariant(tx, id, storeId, userId, v, dto.lowStockAlert);
+      }
+
+      return tx.product.findUnique({
+        where: { id },
+        include: { variants: VARIANTS_IN_ORDER, inventory: true },
+      });
+    });
+  }
+
+  private async createVariant(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    storeId: string,
+    userId: string,
+    v: CreateVariantDto,
+    lowStockAlert?: number,
+  ) {
+    const variant = await tx.productVariant.create({
       data: {
-        ...rest,
-        ...(categoryId !== undefined && {
-          category: categoryId
-            ? { connect: { id: categoryId } }
-            : { disconnect: true },
-        }),
-        ...(attributes !== undefined && {
-          attributes: attributes as Prisma.InputJsonValue,
-        }),
+        productId,
+        storeId,
+        name: v.name,
+        sku: v.sku,
+        barcode: v.barcode,
+        price: v.price,
+        costPrice: v.costPrice,
+        attributes: v.attributes ?? {},
       },
-      include: { variants: true, inventory: true },
+    });
+    const inventory = await tx.inventory.create({
+      data: {
+        storeId,
+        productId,
+        variantId: variant.id,
+        quantity: v.initialQuantity ?? 0,
+        lowStockAlert: lowStockAlert ?? 5,
+      },
+    });
+    await this.logOpeningStock(tx, inventory, userId);
+  }
+
+  private async logOpeningStock(
+    tx: Prisma.TransactionClient,
+    inventory: Inventory,
+    userId: string,
+  ) {
+    if (inventory.quantity === 0) return;
+    await tx.inventoryTransaction.create({
+      data: {
+        storeId: inventory.storeId,
+        inventoryId: inventory.id,
+        productId: inventory.productId,
+        variantId: inventory.variantId,
+        type: 'adjustment_in',
+        quantityChange: inventory.quantity,
+        quantityBefore: 0,
+        quantityAfter: inventory.quantity,
+        notes: 'Tồn kho ban đầu',
+        performedBy: userId,
+      },
+    });
+  }
+
+  // Khi sản phẩm có phân loại đầu tiên, tồn cũ được chia hết cho các phân loại rồi về 0.
+  // Giữ lại dòng tồn cũ vì lịch sử kho và việc hủy đơn cũ còn cần tới nó.
+  private async clearStockBeforeFirstVariants(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    storeId: string,
+    userId: string,
+    newQuantity: number,
+  ) {
+    if (await tx.productVariant.count({ where: { productId } })) return;
+
+    const stock = await tx.inventory.findFirst({
+      where: { storeId, productId, variantId: null },
+    });
+    if (!stock || stock.quantity === 0) return;
+
+    if (newQuantity < stock.quantity) {
+      throw new BadRequestException(
+        `Sản phẩm đang còn ${stock.quantity} trong kho, nhưng các phân loại mới chỉ nhận ${newQuantity}. Hãy chia đủ ${stock.quantity} vào tồn kho ban đầu của các phân loại, hoặc điều chỉnh tồn kho trước.`,
+      );
+    }
+
+    const cleared = await tx.inventory.updateMany({
+      where: { id: stock.id, version: stock.version },
+      data: { quantity: 0, version: { increment: 1 } },
+    });
+    if (cleared.count === 0) {
+      throw new ConflictException(
+        'Tồn kho vừa được cập nhật bởi người khác, vui lòng thử lại',
+      );
+    }
+    await tx.inventoryTransaction.create({
+      data: {
+        storeId,
+        inventoryId: stock.id,
+        productId,
+        type: 'adjustment_out',
+        quantityChange: -stock.quantity,
+        quantityBefore: stock.quantity,
+        quantityAfter: 0,
+        notes: 'Chuyển tồn kho sang phân loại',
+        performedBy: userId,
+      },
     });
   }
 
   async remove(id: string, storeId: string) {
     await this.findOne(id, storeId);
-    return this.prisma.product.update({
-      where: { id },
-      data: { deletedAt: new Date() },
-    });
+    // Bỏ SKU và barcode để sản phẩm khác dùng lại được
+    const freeCodes = { sku: null, barcode: null };
+    const [, , product] = await this.prisma.$transaction([
+      lockStore(this.prisma, storeId),
+      this.prisma.productVariant.updateMany({
+        where: { productId: id },
+        data: freeCodes,
+      }),
+      this.prisma.product.update({
+        where: { id },
+        data: { ...freeCodes, deletedAt: new Date() },
+      }),
+    ]);
+    return product;
+  }
+
+  // Tìm không dấu theo tên, SKU, barcode (gồm cả phân loại); mã khớp hoàn toàn đứng đầu.
+  // strpos thay cho ILIKE để % và _ chỉ là ký tự thường.
+  private async findMatchingIds(
+    storeId: string,
+    q: string,
+    filter: Prisma.Sql,
+  ) {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      WITH term AS (
+        SELECT lower(unaccent(normalize(${q.trim()}::text, NFC))) AS q
+      ), codes AS (
+        SELECT "productId", lower(unaccent(normalize(code, NFC))) AS code
+        FROM (
+          SELECT id AS "productId", unnest(ARRAY[sku, barcode]) AS code
+          FROM products WHERE "storeId" = ${storeId}
+          UNION ALL
+          SELECT "productId", unnest(ARRAY[sku, barcode])
+          FROM product_variants WHERE "storeId" = ${storeId}
+        ) raw
+      )
+      SELECT p.id
+      FROM products p
+      CROSS JOIN term
+      LEFT JOIN codes c ON c."productId" = p.id AND strpos(c.code, term.q) > 0
+      WHERE p."storeId" = ${storeId} AND p."deletedAt" IS NULL ${filter}
+        AND (
+          c.code IS NOT NULL
+          OR strpos(lower(unaccent(normalize(p.name, NFC))), term.q) > 0
+        )
+      GROUP BY p.id
+      ORDER BY COALESCE(bool_or(c.code = term.q), false) DESC,
+        p."createdAt" DESC, p.id`;
+    return rows.map((row) => row.id);
   }
 
   async search(storeId: string, q: string) {
-    const products = await this.prisma.product.findMany({
-      where: {
+    const ids = (
+      await this.findMatchingIds(
         storeId,
-        deletedAt: null,
-        isPosVisible: true,
-        status: 'active',
-        OR: [
-          { name: { contains: q, mode: 'insensitive' } },
-          { sku: { contains: q, mode: 'insensitive' } },
-          { barcode: { contains: q, mode: 'insensitive' } },
-        ],
+        q,
+        Prisma.sql`AND p."isPosVisible" AND p.status = 'active'`,
+      )
+    ).slice(0, 20);
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: ids }, storeId },
+      include: {
+        variants: VARIANTS_IN_ORDER,
+        inventory: true,
+        images: { orderBy: { sortOrder: 'desc' }, take: 1 },
       },
-      include: { variants: true, inventory: true, images: { take: 1 } },
-      take: 20,
     });
 
-    return products.map((product) => this.withPublicAssetUrl(product));
+    return products
+      .sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id))
+      .map((product) => this.withPublicAssetUrl(product));
   }
 
   async findByBarcode(storeId: string, barcode: string) {
     const product = await this.prisma.product.findFirst({
-      where: { storeId, barcode, deletedAt: null },
-      include: { variants: true, inventory: true },
+      where: {
+        storeId,
+        deletedAt: null,
+        OR: [{ barcode }, { variants: { some: { barcode } } }],
+      },
+      include: { variants: VARIANTS_IN_ORDER, inventory: true },
     });
     if (!product) throw new NotFoundException('Không tìm thấy sản phẩm');
     return product;
@@ -379,11 +592,17 @@ export class ProductsService {
     });
     const settings = (store?.settings ?? {}) as { ocrServerUrl?: string };
     // Ưu tiên cấu hình trong Cài đặt cửa hàng, fallback về biến môi trường
-    const ocrServerUrl = (settings.ocrServerUrl?.trim() || process.env.OCR_SERVER_URL?.trim() || '')
-      .replace(/\/+$/, '');
+    const ocrServerUrl =
+      settings.ocrServerUrl?.trim() || process.env.OCR_SERVER_URL?.trim();
     if (!ocrServerUrl) {
       throw new BadRequestException(
         'Chưa cấu hình máy chủ OCR. Điền vào Cài đặt → Máy chủ OCR hoặc đặt biến môi trường OCR_SERVER_URL (VD: http://192.168.1.50:8000)',
+      );
+    }
+    const ocrUrl = URL.canParse(ocrServerUrl) ? new URL(ocrServerUrl) : null;
+    if (!ocrUrl || !['http:', 'https:'].includes(ocrUrl.protocol)) {
+      throw new BadRequestException(
+        'Địa chỉ máy chủ OCR không hợp lệ. Nhập dạng http://192.168.1.50:8000',
       );
     }
 
@@ -396,8 +615,10 @@ export class ProductsService {
 
     let res: Response;
     try {
-      res = await fetch(`${ocrServerUrl}/upload`, {
+      // Chỉ dùng origin và không theo chuyển hướng, để cấu hình không trỏ được tới đường dẫn khác
+      res = await fetch(`${ocrUrl.origin}/upload`, {
         method: 'POST',
+        redirect: 'error',
         body: form,
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(30_000),
@@ -418,7 +639,9 @@ export class ProductsService {
       ocr_boxes?: OcrBox[];
     };
     if (!json?.success) {
-      throw new BadRequestException(json?.message || 'Máy chủ OCR xử lý ảnh thất bại');
+      throw new BadRequestException(
+        json?.message || 'Máy chủ OCR xử lý ảnh thất bại',
+      );
     }
 
     // Có server OCR chỉ trả ocr_result (text) mà không kèm ocr_boxes

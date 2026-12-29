@@ -8,6 +8,7 @@ import {
   ArrayMinSize,
   ValidateNested,
   IsInt,
+  IsIn,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -17,15 +18,26 @@ export class PosOrderItemDto {
   @IsOptional() @IsUUID() variantId?: string;
   @IsInt() @Min(1) quantity: number;
   @IsNumber() @Min(0) unitPrice: number;
-  @IsOptional() @IsNumber() @Min(0) discountAmount?: number;
+  @IsOptional()
+  @IsInt({ message: 'Giảm giá phải là số tiền chẵn đồng' })
+  @Min(0)
+  discountAmount?: number;
 }
 
 export class PosPaymentDto {
-  @IsString() @IsNotEmpty() method: string;
-  @IsNumber() @Min(0) amount: number;
+  @IsIn(['cash', 'card', 'bank_transfer'], {
+    message: 'Phương thức thanh toán không hợp lệ',
+  })
+  method: string;
+
+  @IsInt({ message: 'Số tiền thanh toán phải là số tiền chẵn đồng' })
+  @Min(0)
+  amount: number;
 }
 
 export class CreatePosOrderDto {
+  @IsOptional() @IsUUID() clientRequestId?: string;
+
   @IsOptional() @IsUUID() customerId?: string;
 
   @IsOptional() @IsNotEmpty() @IsString() customerName?: string;
@@ -43,8 +55,15 @@ export class CreatePosOrderDto {
   @Type(() => PosPaymentDto)
   payments: PosPaymentDto[];
 
-  @IsOptional() @IsNumber() @Min(0) discountAmount?: number;
-  @IsOptional() @IsString() discountType?: string;
+  @IsOptional()
+  @IsInt({ message: 'Giảm giá phải là số tiền chẵn đồng' })
+  @Min(0)
+  discountAmount?: number;
+
+  @IsOptional()
+  @IsIn(['fixed'], { message: 'Loại giảm giá không hợp lệ' })
+  discountType?: string;
+
   @IsOptional() @IsString() couponCode?: string;
   @IsOptional() @IsString() customerNote?: string;
 }

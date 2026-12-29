@@ -1,6 +1,14 @@
-import { Controller, Get, Post, Body, Query } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Query,
+  ForbiddenException,
+} from '@nestjs/common';
 import { InventoryService } from './inventory.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
+import { InventoryQueryDto } from './dto/inventory-query.dto';
 import { PurchaseDto } from './dto/purchase.dto';
 import { AdjustmentDto } from './dto/adjustment.dto';
 import {
@@ -15,7 +23,7 @@ export class InventoryController {
 
   @Get()
   @RequirePermissions('inventory:view')
-  findAll(@CurrentUser() user: JwtPayload, @Query() query: PaginationDto) {
+  findAll(@CurrentUser() user: JwtPayload, @Query() query: InventoryQueryDto) {
     return this.service.findAll(user.storeId, query);
   }
 
@@ -36,15 +44,19 @@ export class InventoryController {
     );
   }
 
+  // Xét theo vai trò, không theo quyền: nhân viên cũ vẫn còn quyền này trong database
   @Post('adjustment')
-  @RequirePermissions('inventory:adjust')
   adjustment(@CurrentUser() user: JwtPayload, @Body() dto: AdjustmentDto) {
+    if (user.role !== 'owner') {
+      throw new ForbiddenException('Chỉ chủ cửa hàng được sửa tồn kho');
+    }
     return this.service.adjustment(
       user.storeId,
       user.sub,
       dto.productId,
       dto.variantId,
       dto.newQuantity,
+      dto.expectedQuantity,
       dto.notes,
     );
   }

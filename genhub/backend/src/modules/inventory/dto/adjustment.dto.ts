@@ -12,6 +12,9 @@ export class AdjustmentDto {
   @Min(0)
   newQuantity: number;
 
+  @IsInt({ message: 'Thiếu số lượng tồn kho lúc mở form (expectedQuantity)' })
+  expectedQuantity: number;
+
   @IsOptional()
   @IsString()
   notes?: string;

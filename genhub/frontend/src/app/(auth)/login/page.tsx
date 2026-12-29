@@ -31,7 +31,7 @@ export default function LoginPage() {
       const json = await res.json();
 
       if (!res.ok) {
-        setError(json.message || 'Đăng nhập thất bại');
+        setError(json.error?.message || 'Đăng nhập thất bại');
         return;
       }
 
@@ -104,13 +104,6 @@ export default function LoginPage() {
             {loading ? 'Đang đăng nhập...' : 'Đăng nhập'}
           </button>
         </form>
-
-        <p className="text-center text-sm text-gray-500 mt-6">
-          Chưa có tài khoản?{' '}
-          <Link href="/register" className="text-[#FF6B35] hover:underline font-medium">
-            Đăng ký ngay
-          </Link>
-        </p>
 
       </div>
     </div>

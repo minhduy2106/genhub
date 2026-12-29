@@ -10,14 +10,20 @@ import {
   IsInt,
   Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+
+// Hai chuỗi rỗng sẽ trùng khóa duy nhất, null thì không
+const EmptyToNull = () =>
+  Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() || null : value,
+  );
 
 export class CreateVariantDto {
   @IsString() @IsNotEmpty() name: string;
-  @IsOptional() @IsString() sku?: string;
-  @IsOptional() @IsString() barcode?: string;
+  @IsOptional() @IsString() @EmptyToNull() sku?: string;
+  @IsOptional() @IsString() @EmptyToNull() barcode?: string;
   @IsNumber() @Min(0) price: number;
-  @IsOptional() @IsNumber() costPrice?: number;
+  @IsOptional() @IsNumber() @Min(0) costPrice?: number;
   @IsOptional() attributes?: Record<string, string>;
   @IsOptional() @IsInt() @Min(0) initialQuantity?: number;
 }
@@ -29,8 +35,8 @@ export class CreateProductDto {
 
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() sku?: string;
-  @IsOptional() @IsString() barcode?: string;
+  @IsOptional() @IsString() @EmptyToNull() sku?: string;
+  @IsOptional() @IsString() @EmptyToNull() barcode?: string;
   @IsOptional() @IsString() unit?: string;
   @IsOptional() @IsBoolean() hasVariants?: boolean;
   @IsOptional() @IsNumber() @Min(0) price?: number;
@@ -38,7 +44,7 @@ export class CreateProductDto {
   @IsOptional() @IsNumber() @Min(0) comparePrice?: number;
   @IsOptional() @IsString() status?: string;
   @IsOptional() @IsBoolean() isPosVisible?: boolean;
-  @IsOptional() @IsArray() tags?: string[];
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
   @IsOptional() attributes?: Record<string, unknown>;
   @IsOptional() @IsInt() @Min(0) initialQuantity?: number;
   @IsOptional() @IsInt() @Min(0) lowStockAlert?: number;

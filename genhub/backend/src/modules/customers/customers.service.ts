@@ -5,7 +5,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { paginate } from '../../common/dto/pagination.dto';
+import { CreateCustomerDto } from './dto/create-customer.dto';
 import { CustomerQueryDto } from './dto/customer-query.dto';
+import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -34,6 +36,11 @@ export class CustomersService {
           'Số điện thoại khách hàng đã tồn tại trong cửa hàng',
         );
       }
+      // Khách bị xóa trước đây vẫn giữ số, làm vướng khóa duy nhất
+      await this.prisma.customer.updateMany({
+        where: { storeId, phone: data.phone, deletedAt: { not: null } },
+        data: { phone: null },
+      });
     }
 
     if (data.code) {
@@ -48,6 +55,10 @@ export class CustomersService {
       if (existingCode) {
         throw new ConflictException('Mã khách hàng đã tồn tại trong cửa hàng');
       }
+      await this.prisma.customer.updateMany({
+        where: { storeId, code: data.code, deletedAt: { not: null } },
+        data: { code: null },
+      });
     }
   }
 
@@ -77,23 +88,22 @@ export class CustomersService {
     return paginate(data, total, page, limit);
   }
 
-  async create(
-    storeId: string,
-    data: {
-      fullName: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      code?: string;
-    },
-  ) {
+  async create(storeId: string, dto: CreateCustomerDto) {
     await this.ensureUniqueCustomerFields(storeId, {
-      phone: data.phone,
-      code: data.code,
+      phone: dto.phone,
+      code: dto.code,
     });
 
     return this.prisma.customer.create({
-      data: { ...data, storeId },
+      data: {
+        storeId,
+        fullName: dto.fullName,
+        // Chuỗi rỗng lưu thành null để hai khách không có số không trùng khóa
+        phone: dto.phone || null,
+        email: dto.email,
+        address: dto.address,
+        code: dto.code || null,
+      },
     });
   }
 
@@ -105,34 +115,32 @@ export class CustomersService {
     return customer;
   }
 
-  async update(
-    id: string,
-    storeId: string,
-    data: {
-      fullName?: string;
-      phone?: string;
-      email?: string;
-      address?: string;
-      notes?: string;
-      isActive?: boolean;
-    },
-  ) {
+  async update(id: string, storeId: string, dto: UpdateCustomerDto) {
     await this.findOne(id, storeId);
     await this.ensureUniqueCustomerFields(
       storeId,
       {
-        phone: data.phone,
+        phone: dto.phone,
       },
       id,
     );
-    return this.prisma.customer.update({ where: { id }, data });
+    return this.prisma.customer.update({
+      where: { id },
+      data: {
+        fullName: dto.fullName,
+        phone: dto.phone === '' ? null : dto.phone,
+        email: dto.email,
+        address: dto.address,
+        notes: dto.notes,
+      },
+    });
   }
 
   async remove(id: string, storeId: string) {
     await this.findOne(id, storeId);
     return this.prisma.customer.update({
       where: { id },
-      data: { deletedAt: new Date() },
+      data: { deletedAt: new Date(), phone: null, code: null },
     });
   }
 

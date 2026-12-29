@@ -1,6 +1,7 @@
 'use client';
 import { create } from 'zustand';
-import { API_URL, refreshAccessToken } from '@/lib/api';
+import { API_URL, ApiError, apiFetch } from '@/lib/api';
+import { closeCart, openCart } from '@/lib/stores/cart.store';
 
 export interface AuthUser {
   id: string;
@@ -17,8 +18,9 @@ interface AuthState {
   accessToken: string | null;
   isAuthenticated: boolean;
   isRehydrating: boolean;
+  rehydrateError: string | null;
   setAuth: (user: AuthUser, token: string) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   rehydrate: () => Promise<void>;
 }
 
@@ -27,64 +29,50 @@ function getStoredToken(): string | null {
   return localStorage.getItem('accessToken');
 }
 
-export const useAuthStore = create<AuthState>((set, get) => ({
+export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   accessToken: getStoredToken(),
   isAuthenticated: !!getStoredToken(),
   isRehydrating: false,
-  setAuth: (user, accessToken) =>
-    set({ user, accessToken, isAuthenticated: true }),
-  logout: () => {
-    void fetch(`${API_URL}/auth/logout`, {
+  rehydrateError: null,
+  setAuth: (user, accessToken) => {
+    openCart(user.id);
+    set({ user, accessToken, isAuthenticated: true });
+  },
+  // Chỉ máy chủ xóa được cookie phiên. Nếu nó không trả lời mà vẫn báo đã đăng xuất,
+  // lần mở sau sẽ tự đăng nhập lại người cũ, nên ném lỗi để người dùng thử lại.
+  logout: async () => {
+    const res = await fetch(`${API_URL}/auth/logout`, {
       method: 'POST',
       credentials: 'include',
-    }).catch(() => {
-      // Best effort revoke only. Client state is still cleared below.
     });
+    if (!res.ok) throw new Error('Logout failed');
 
+    closeCart();
     localStorage.removeItem('accessToken');
     set({ user: null, accessToken: null, isAuthenticated: false });
   },
   rehydrate: async () => {
-    const token = get().accessToken || getStoredToken();
-    set({ isRehydrating: true });
+    set({ isRehydrating: true, rehydrateError: null });
     try {
-      let activeToken = token;
-      let res: Response | null = null;
-
-      if (activeToken) {
-        res = await fetch(`${API_URL}/auth/me`, {
-          headers: { Authorization: `Bearer ${activeToken}` },
-        });
-      }
-
-      if (!activeToken || res?.status === 401) {
-        const refreshedToken = await refreshAccessToken();
-        if (!refreshedToken) {
-          throw new Error('Unauthorized');
-        }
-
-        activeToken = refreshedToken;
-        res = await fetch(`${API_URL}/auth/me`, {
-          headers: { Authorization: `Bearer ${activeToken}` },
-        });
-      }
-
-      if (!res?.ok) {
-        throw new Error('Unauthorized');
-      }
-
-      const json = await res!.json();
-      const user = json.data ?? json;
+      const user = await apiFetch<AuthUser>('/auth/me');
+      openCart(user.id);
       set({
         user,
-        accessToken: activeToken,
+        accessToken: getStoredToken(),
         isAuthenticated: true,
         isRehydrating: false,
       });
-    } catch {
-      localStorage.removeItem('accessToken');
-      set({ user: null, accessToken: null, isAuthenticated: false, isRehydrating: false });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        localStorage.removeItem('accessToken');
+        set({ user: null, accessToken: null, isAuthenticated: false, isRehydrating: false });
+        return;
+      }
+      set({
+        isRehydrating: false,
+        rehydrateError: err instanceof Error ? err.message : 'Không thể tải phiên đăng nhập',
+      });
     }
   },
 }));
