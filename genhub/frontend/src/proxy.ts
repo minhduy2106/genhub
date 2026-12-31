@@ -5,6 +5,12 @@ const publicRoutes = ['/login', '/register', '/forgot-password'];
 
 export function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
+
+  // Same switch as the API, which refuses registration with 403 when it is off
+  if (process.env.ALLOW_REGISTRATION === 'false' && pathname.startsWith('/register')) {
+    return new NextResponse('Not Found', { status: 404 });
+  }
+
   const refreshToken = request.cookies.get('refreshToken')?.value;
 
   // The client was told its session is over (SESSION_EXPIRED_PATH in lib/api.ts), but the

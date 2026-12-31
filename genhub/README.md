@@ -127,7 +127,24 @@ sudo reboot
 cd /opt/pos/genhub && docker compose ps && tailscale serve status
 ```
 
-## Cập nhật và quay lui
+## Tự động cập nhật
+
+Push lên `main` thì GitHub Actions dựng app và chạy test. Đạt thì nó đẩy commit đó sang nhánh `production`. Máy chủ xem nhánh này mỗi 2 phút, có bản mới thì dựng, sao lưu, thử thay đổi database trên một bản sao rồi mới chuyển sang; bước nào hỏng thì giữ hoặc quay lại bản cũ. Máy chủ chủ động kéo về nên không cần mở cổng hay đưa mật khẩu máy chủ cho GitHub.
+
+Bật một lần trên máy chủ (thư mục app và tên project xem bằng `docker compose ls`):
+
+```bash
+sudo bash deploy/auto-update.sh install /opt/pos/genhub genhub
+journalctl -u genhub-update -n 50                # xem lần cập nhật gần nhất
+sudo systemctl disable --now genhub-update.timer # tắt
+```
+
+- App ngừng vài giây khi chuyển bản, nên push ngoài giờ bán.
+- Muốn quay lại bản cũ: `git revert` rồi push. Không sửa code trực tiếp trên máy chủ.
+- Bản bị lỗi không được thử lại; push bản sửa thì máy chủ mới cập nhật tiếp.
+- Ai push được lên `main` là đổi được app đang bán hàng. Bật xác thực hai bước cho tài khoản GitHub.
+
+## Cập nhật và quay lui bằng tay
 
 ```bash
 cd /opt/pos/genhub
