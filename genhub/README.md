@@ -142,7 +142,7 @@ sudo systemctl disable --now genhub-update.timer # tắt
 - App ngừng vài giây khi chuyển bản, nên push ngoài giờ bán.
 - Muốn quay lại bản cũ: `git revert` rồi push. Không sửa code trực tiếp trên máy chủ.
 - Bản bị lỗi không được thử lại; push bản sửa thì máy chủ mới cập nhật tiếp.
-- Ai push được lên `main` là đổi được app đang bán hàng. Bật xác thực hai bước cho tài khoản GitHub.
+- Script này chạy bằng quyền root và lấy code từ repo, nên ai push được lên `main` là điều khiển được cả máy chủ. Bật xác thực hai bước cho tài khoản GitHub.
 
 ## Cập nhật và quay lui bằng tay
 

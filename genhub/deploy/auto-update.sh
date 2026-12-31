@@ -14,7 +14,7 @@ if [ "${1:-}" = install ]; then
   app=$(realpath "${2:?thiếu thư mục app}") project=${3:?thiếu tên project}
   [ -f "$app/.env" ] || die "không thấy $app/.env"
   [ -n "$(docker compose --project-directory "$app" -p "$project" ps -q backend)" ] || die "app $project không chạy ở $app"
-  # A copy outside the repo, so an update never rewrites the script that is running
+  # A copy outside the repo, so "git checkout" never rewrites the script that is running
   install -m 755 "$0" /usr/local/sbin/genhub-update
   cat > /etc/systemd/system/genhub-update.service <<UNIT
 [Unit]
@@ -80,8 +80,20 @@ back() {
   die "đã quay lại ${old:0:7}, app chạy bình thường."
 }
 
+# Downloads fail now and then; a version that is really broken fails all three times
+build() {
+  local pause
+  for pause in 0 30 120; do
+    sleep "$pause"
+    if docker compose build > "$STATE/build.log" 2>&1; then return; fi
+    echo "Dựng chưa được."
+  done
+  tail -n 40 "$STATE/build.log" >&2
+  return 1
+}
+
 git checkout -q --detach "$new"
-docker compose build -q || back "không dựng được bản mới."
+build || back "không dựng được bản mới."
 backup=$(deploy/backup.sh) || back "không sao lưu được."
 echo "Đã sao lưu: $backup"
 
@@ -104,6 +116,8 @@ fi
 start || { docker compose logs --tail 30 backend >&2; back "bản mới không chạy được."; }
 
 echo "$new" > "$STATE/current"
+# "install" makes a new file, so the copy that is running now is not touched
+install -m 755 deploy/auto-update.sh /usr/local/sbin/genhub-update
 echo "Xong, đang chạy ${new:0:7}."
 # Keep this version and the previous one; the build cache would otherwise grow with every update
 docker image prune -f --filter "label=com.docker.compose.project=$P" > /dev/null || true
